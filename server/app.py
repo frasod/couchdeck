@@ -475,6 +475,221 @@ def _preview(session: str) -> list[str]:
     return preview_lines(_screen(session))
 
 
+# --- copy sheet --------------------------------------------------------------
+# Selecting text in the terminal is hopeless on a phone, so the copy sheet gets
+# the recent pane text from here, plus the commands found in it.
+#
+# Claude wraps its own output at the pane width (a hard newline and a 2-space
+# indent), so on a 46-column phone a command in a code block arrives in three
+# pieces. A line was wrapped when the next line's first word would not have
+# fit after it; that rebuilds the line. Inline code loses its backticks but
+# keeps a colour, so it is picked out of the ANSI capture instead.
+
+COPY_HISTORY = 300  # lines of scrollback, on top of the visible screen
+_SENTENCE_END = re.compile(r"[.,:;!?)]$")
+_STOPWORDS = frozenset("""
+a an the to and or but of is are was be it its this that these you your i we
+our they them then when if so because for with from as at by on in into not
+""".split())
+_BULLET = re.compile(r"^(?:[⏺●•◦⎿*-]|\d+\.)\s+")
+_PROMPT = re.compile(r"^[❯›>](?:\s|$)")  # what the user typed, not the agent
+# A program named by path: ./run.sh, ~/bin/x, /usr/bin/python3. Not a log
+# file or an image mentioned in a sentence, and not a /dev or /proc entry.
+_EXEC_PATH = re.compile(r"^(?:\./|~/|/)[\w.@%+/-]+$")
+_DATA_EXT = re.compile(r"\.(?:log|md|txt|json|jsonl|ya?ml|toml|ini|conf|env|csv|png|jpe?g|gif|webp|svg|pdf|html?|css|db|sqlite|safetensors|ckpt|gguf)$", re.I)
+_ANSI = re.compile(r"\x1b\[([0-9;]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_][0-?]*[ -/]*[@-~]?")
+
+
+def _wrapped(cur: str, nxt: str, width: int) -> bool:
+    """Was `nxt` the continuation of `cur`, wrapped at `width`?"""
+    if not cur.strip() or not nxt.strip() or not nxt.startswith(" "):
+        return False
+    if _BULLET.match(nxt.strip()) or cur.rstrip().endswith(":"):
+        return False
+    if _is_rule(cur) or _is_rule(nxt):  # an input box's border, not text
+        return False
+    word = nxt.split()[0]
+    return len(cur.rstrip()) + 1 + len(word) > width
+
+
+def unwrap_lines(lines: list[str], width: int) -> list[str]:
+    out: list[str] = []
+    for line in lines:
+        line = line.rstrip()
+        if out and width > 0 and _wrapped(out[-1], line, width):
+            prev = out[-1]
+            head, tail = prev.split()[-1], line.split()[0]
+            # Exactly full and the two halves could not have shared a line:
+            # one token broken mid-way (a long path or URL), so no space.
+            indent = len(line) - len(line.lstrip())
+            glued = len(prev) >= width and len(head) + len(tail) > width - indent
+            out[-1] = prev + ("" if glued else " ") + line.strip()
+        else:
+            out.append(line)
+    return out
+
+
+def _command_line(text: str) -> str | None:
+    """`text` if it reads as one shell command, not a sentence about one."""
+    s = _BULLET.sub("", _clean_pane_line(text), count=1).strip()
+    if s.startswith("$ "):
+        s = s[2:].strip()
+    if not s or len(s) > 500 or not _commandish(s):
+        return None
+    words = s.split()
+    if len(words) < 2 and not s.startswith("./"):  # "git" in a sidebar
+        return None
+    first = words[1] if words[0] == "sudo" and len(words) > 1 else words[0]
+    if "=" in first and not first.startswith("="):  # FOO=bar cmd
+        rest = [w for w in words if "=" not in w]
+        first = rest[0] if rest else first
+    if first.rsplit("/", 1)[-1] not in _SHELL_VERBS:
+        if not _EXEC_PATH.match(first) or _DATA_EXT.search(first):
+            return None
+        if first.startswith(("/dev/", "/proc/", "/sys/", "/var/log/")):
+            return None
+    if "·" in s or s.count("`") % 2 or s.count('"') % 2:
+        return None
+    if len(re.findall(r"\S {2,}\S", s)) >= 3:  # columns: df, ls -l, a table
+        return None
+    if _SENTENCE_END.search(s) and not s.endswith((" .", "..")):
+        return None
+    # Sentences are full of little words; commands keep theirs in quotes.
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", " ", s).split()
+    if sum(w.lower() in _STOPWORDS for w in bare) >= 2:
+        return None
+    return s
+
+
+def _colored_spans(ansi_lines: list[str]) -> list[tuple[int, str]]:
+    """(line index, text) of each run printed in a non-default colour, with a
+    run that is wrapped onto the next line joined back together."""
+    spans: list[list] = []  # [line, colour, text, reaches_line_end]
+    for i, line in enumerate(ansi_lines):
+        colour, pos, run, start = None, 0, "", True
+        pieces: list[list] = []
+        for m in _ANSI.finditer(line + "\x1b[39m"):
+            text = line[pos:m.start()]
+            pos = m.end()
+            if text:
+                if colour:
+                    run += text
+                elif text.strip():
+                    start = False
+            params = m.group(1)
+            if params is None:
+                continue
+            codes = params.split(";") if params else ["0"]
+            new = colour
+            if codes[0] in ("0", "39") or codes == [""]:
+                new = None
+            elif codes[:2] == ["38", "5"] and len(codes) > 2:
+                new = "c" + codes[2]
+            elif codes[0].isdigit() and (30 <= int(codes[0]) <= 37 or 90 <= int(codes[0]) <= 97):
+                new = "c" + codes[0]
+            if new != colour:
+                if colour and run:
+                    pieces.append([i, colour, run, False, start])
+                    start = False
+                run, colour = "", new
+        if pieces:
+            # The last coloured run reaches the line end if only blanks follow.
+            last = pieces[-1]
+            tail = _ANSI.sub("", line).rstrip()
+            last[3] = tail.endswith(last[2].rstrip())
+        for p in pieces:
+            prev = spans[-1] if spans else None
+            if (prev and p[4] and prev[3] and prev[1] == p[1] and prev[0] == i - 1):
+                prev[2] += ("" if prev[2].endswith(" ") else " ") + p[2].lstrip()
+                prev[0], prev[3] = i, p[3]
+            else:
+                spans.append(p)
+    return [(sp[0], " ".join(sp[2].split())) for sp in spans]
+
+
+def _skip_rows(lines: list[str]) -> set[int]:
+    """Rows that hold commands nobody needs to copy: Claude's own tool calls
+    and their output (`⎿  $ git status` and the lines indented under it),
+    and what the user typed."""
+    rows, inside = set(), False
+    for i, line in enumerate(lines):
+        body = _ANSI.sub("", line)
+        stripped = body.lstrip()
+        indent = len(body) - len(stripped)
+        if stripped.startswith("⎿"):
+            inside = True
+        elif not stripped or indent < 5:
+            inside = False
+        if inside:
+            rows.add(i)
+    # The user's own messages, and the input box: from the prompt mark to
+    # the next blank line.
+    typed = False
+    for i, line in enumerate(lines):
+        stripped = _ANSI.sub("", line).strip().strip("│┃ ")
+        if _PROMPT.match(stripped):
+            typed = True
+        elif not stripped:
+            typed = False
+        if typed:
+            rows.add(i)
+    return rows
+
+
+def find_commands(plain: list[str], ansi: list[str], width: int, limit: int = 12,
+                  ignore: frozenset[str] = frozenset()) -> list[str]:
+    """Commands on the pane, newest first, each once. `ignore`: lines not
+    worth offering (the command the deck typed to start the session)."""
+    skip = _skip_rows(plain)
+    plain = ["" if i in skip else l for i, l in enumerate(plain)]
+    ansi = ["" if i in skip else l for i, l in enumerate(ansi)]
+    found: list[tuple[int, str]] = []
+    for i, line in enumerate(unwrap_lines(plain, width)):
+        cmd = _command_line(line)
+        if cmd:
+            found.append((i, cmd))
+    # Inline spans are positioned by raw line; unwrapping only merges lines,
+    # so the order between the two lists is close enough to sort on.
+    for i, text in _colored_spans(ansi):
+        if len(text.split()) >= 2:
+            cmd = _command_line(text)
+            if cmd:
+                found.append((i, cmd))
+    out: list[str] = []
+    for _, cmd in sorted(found, key=lambda x: x[0], reverse=True):
+        if cmd not in out and cmd not in ignore:
+            out.append(cmd)
+        if len(out) >= limit:
+            break
+    return out
+
+
+@app.get("/api/sessions/{name}/copy")
+async def copy_sheet(name: str):
+    if not VALID_NAME.match(name):
+        raise HTTPException(status_code=400, detail="invalid session name")
+    target = f"={name}:"
+    plain = tmux("capture-pane", "-p", "-J", "-S", f"-{COPY_HISTORY}", "-t", target)
+    if plain.returncode != 0:
+        raise HTTPException(status_code=404, detail="no such session")
+    ansi = tmux("capture-pane", "-p", "-e", "-J", "-S", f"-{COPY_HISTORY}", "-t", target)
+    w = tmux("display-message", "-p", "-t", target, "#{pane_width}")
+    try:
+        width = int(w.stdout.strip())
+    except ValueError:
+        width = 0
+    lines = plain.stdout.splitlines()
+    text = "\n".join(unwrap_lines(lines, width))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+    started = frozenset(
+        l["template"].replace("{name}", name) for l in launchers()
+    )
+    return {
+        "commands": find_commands(lines, ansi.stdout.splitlines(), width, ignore=started),
+        "text": text,
+    }
+
+
 @app.get("/api/sessions")
 async def list_sessions():
     r = tmux(
@@ -506,9 +721,12 @@ async def list_sessions():
 
 @app.get("/api/projects")
 async def list_projects():
+    # Case-insensitive: a plain sort puts every capitalised name (Zebra)
+    # ahead of all lowercase ones, where nobody scrolling alphabetically looks.
     dirs = sorted(
-        p.name for p in PROJECTS_ROOT.iterdir()
-        if p.is_dir() and not p.name.startswith(".")
+        (p.name for p in PROJECTS_ROOT.iterdir()
+         if p.is_dir() and not p.name.startswith(".")),
+        key=lambda n: (n.casefold(), n),
     ) if PROJECTS_ROOT.is_dir() else []
     return {"projects": dirs}
 

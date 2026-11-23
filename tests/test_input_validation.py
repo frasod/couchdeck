@@ -97,6 +97,12 @@ def test_projects_listing_hides_dotfiles_and_files(client, auth):
     assert "notadir" not in projects
 
 
+def test_projects_sort_ignores_case(client, auth):
+    # A plain sort put Gamma before alpha, so capitalised repos looked missing.
+    projects = client.get("/api/projects", headers=auth).json()["projects"]
+    assert projects.index("alpha") < projects.index("beta") < projects.index("Gamma")
+
+
 # --- delete ------------------------------------------------------------------
 
 def test_delete_is_exact_match_not_prefix(client, auth, session_name):

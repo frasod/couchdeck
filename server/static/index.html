@@ -56,11 +56,32 @@
     border: 1px solid var(--line); font-size: 15px; flex: none; cursor: pointer;
   }
   /* Inline SVG: iOS ignores font-size on ⟳, and ＋/⚙ render thin. */
-  #refreshBtn, #newBtn, #settingsBtn {
+  #refreshBtn, #newBtn, #settingsBtn, #panelBtn {
     display: inline-flex; align-items: center; justify-content: center;
     padding: 8px 10px; line-height: 0;
   }
-  #refreshBtn svg, #newBtn svg, #settingsBtn svg { width: 20px; height: 20px; display: block; }
+  #refreshBtn svg, #newBtn svg, #settingsBtn svg, #panelBtn svg { width: 20px; height: 20px; display: block; }
+
+  /* --- layout: session panel on the left, the open session on the right --- */
+  #main { flex: 1; display: flex; min-height: 0; }
+  #pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  /* Home: the deck fills the screen. #pane only shows when Help is open. */
+  body:not(.in-session) #deck:not([hidden]) + #pane { display: none; }
+  /* In a session the deck becomes the side panel, on wide screens only:
+     on a phone it would squeeze the terminal, so ‹ goes back to it instead. */
+  body.in-session #deck { display: none; }
+  #panelBtn { display: none !important; }
+  @media (min-width: 900px) {
+    body.in-session #panelBtn { display: inline-flex !important; }
+    body.in-session:not(.panel-min) #deck {
+      display: flex; flex: none; width: 280px; padding: 8px; gap: 6px;
+      border-right: 1px solid var(--line); background: var(--bg);
+    }
+    body.in-session #deck .card { padding: 9px 10px; border-radius: 10px; }
+    body.in-session #deck .card .preview { display: none; }
+    body.in-session #deck .card.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+    body.in-session #panelBtn.open { color: var(--accent); }
+  }
 
   /* --- deck (session cards) --- */
   #deck { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px;
@@ -212,6 +233,30 @@
   .secondary { background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
   #killBtn { background: var(--danger-bg); color: var(--danger-fg); margin-right: auto; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  /* --- copy sheet --- */
+  #copyDlg { width: min(96vw, 760px); max-height: 88dvh; padding: 14px; }
+  #copyDlg[open] { display: flex; flex-direction: column; gap: 8px; }
+  #copyDlg .head { display: flex; align-items: center; gap: 8px; }
+  #copyDlg .head strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #copyDlg h3 { font-size: 13px; color: var(--muted); font-weight: 500; margin: 6px 0 0; }
+  #copyDlg .head h3 { flex: 1; }
+  #copyCmds { display: flex; flex-direction: column; gap: 6px; flex: none; max-height: 45%; overflow-y: auto; }
+  .cmdRow { display: flex; gap: 8px; align-items: flex-start; background: var(--bg);
+            border: 1px solid var(--line); border-radius: 10px; padding: 8px 8px 8px 10px; }
+  .cmdRow code { flex: 1; min-width: 0; font: 13px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+                 white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text; }
+  .cmdRow button, #copyAll { flex: none; padding: 7px 12px; font-size: 14px; }
+  .cmdRow button.done, #copyAll.done { background: var(--ok); color: #fff; }
+  #copyNone { color: var(--muted); font-size: 14px; }
+  /* Plain text, so the phone's own long-press selection works here. */
+  #copyText {
+    flex: 1; min-height: 6em; overflow: auto; margin: 0; padding: 10px; border-radius: 10px;
+    background: var(--bg); border: 1px solid var(--line);
+    font: 12.5px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word;
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+
   #sessDlgCmd {
     font: 12px/1.35 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
     white-space: pre-wrap; word-break: break-word; max-height: 6em; overflow: auto;
@@ -222,6 +267,7 @@
 <body>
 
 <div id="topbar">
+  <button id="panelBtn" title="Hide the session panel" aria-label="Hide the session panel"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" d="M9.5 4.5v15"/></svg></button>
   <button id="backBtn" hidden>‹</button>
   <span id="title">couchdeck</span>
   <button id="helpBtn" title="What each CLI is, and the slash commands worth knowing">CLIs</button>
@@ -230,12 +276,14 @@
   <button id="settingsBtn" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg></button>
 </div>
 
+<div id="main">
 <div id="deck">
   <input id="deckFilter" type="search" placeholder="Search sessions…" aria-label="Search sessions" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" hidden>
   <div id="deckNoMatch" hidden>No session matches.</div>
   <div id="deckEmpty" hidden>No tmux sessions. Tap ＋ to start a coding agent in a project.</div>
 </div>
 
+<div id="pane">
 <div id="help" hidden>
   <div id="helpTabs" role="tablist">
     <button type="button" class="active" data-help="grok">Grok</button>
@@ -356,9 +404,12 @@
   <button data-seq="\x1b[D">←</button>
   <button data-seq="\x1b[C">→</button>
   <button data-seq="\x7f">⌫</button>
+  <button id="copyKey" title="Copy a command or text from the screen">Copy</button>
   <button id="pasteBtn">📋</button>
   <button id="shellKey" title="Empty shell in this directory">sh</button>
 </div>
+</div><!-- #pane -->
+</div><!-- #main -->
 
 <dialog id="createDlg">
   <strong>New session</strong>
@@ -398,12 +449,29 @@
   </div>
 </dialog>
 
+<dialog id="copyDlg">
+  <div class="head">
+    <strong id="copyTitle">Copy</strong>
+    <button type="button" id="copyClose" class="secondary">Close</button>
+  </div>
+  <h3>Commands on screen</h3>
+  <div id="copyCmds"></div>
+  <div id="copyNone" hidden>None found. Long-press the text below to select it.</div>
+  <div class="head">
+    <h3>Screen text</h3>
+    <button type="button" id="copyAll" class="secondary">Copy all</button>
+  </div>
+  <pre id="copyText"></pre>
+</dialog>
+
 <dialog id="setDlg">
   <strong>Settings</strong>
   <label>Theme</label>
   <select id="sTheme"><option value="light">Light</option><option value="dark">Dark</option></select>
   <label>Terminal font size</label>
   <select id="sFont"></select>
+  <label>Open sessions</label>
+  <select id="sNewTab"><option value="0">In this tab</option><option value="1">In a new browser tab</option></select>
   <div class="row">
     <button id="setClose" class="primary">Done</button>
   </div>
@@ -441,7 +509,15 @@ const settings = {
   set theme(v) { localStorage.setItem('gd_theme', v); applyTheme(); },
   get font() { return parseInt(localStorage.getItem('gd_font') || '13', 10); },
   set font(v) { localStorage.setItem('gd_font', String(v)); applyFont(); },
+  get newTab() { return localStorage.getItem('gd_newtab') === '1'; },
+  set newTab(v) { localStorage.setItem('gd_newtab', v ? '1' : '0'); },
 };
+
+// A session's own address: the page attaches to it on load (see the end of
+// the script). The hash never reaches the server, so no route is needed.
+function sessionUrl(name) {
+  return location.origin + location.pathname + '#' + new URLSearchParams({ s: name });
+}
 function themeColors() {
   const s = getComputedStyle(document.documentElement);
   return {
@@ -534,7 +610,8 @@ async function loadSessions() {
       card.addEventListener('touchmove', () => clearTimeout(longPressTimer));
       deckEl.appendChild(card);
     }
-    card.className = 'card' + (s.attached ? ' attached' : '') + (busy ? ' busy' : '');
+    card.className = 'card' + (s.attached ? ' attached' : '') + (busy ? ' busy' : '')
+      + (s.name === current ? ' current' : '');
     card.dataset.attached = s.attached ? '1' : '0';
     card.dataset.sub = subText;
     card.dataset.pending = s.pending || '';
@@ -573,6 +650,8 @@ async function loadSessions() {
         e.preventDefault();
         return;
       }
+      if (s.name === current) return;  // side panel: already open here
+      if (settings.newTab) { window.open(sessionUrl(s.name), '_blank'); return; }
       requestAttach(s.name, !!s.attached);
     };
     card.oncontextmenu = (e) => {
@@ -612,12 +691,38 @@ deckFilterEl.addEventListener('keydown', (e) => {
   }
 });
 
-// Poll while the deck is on screen, so the green/amber dots mean something.
-// Paused when the tab is hidden, and never while a terminal is attached.
+// Poll while the deck is on screen (home, or the side panel next to a
+// session), so the green/amber dots mean something. Paused when the tab is
+// hidden or the panel is minimised.
+const deckShown = () => deckEl.getClientRects().length > 0;
 setInterval(() => {
-  if (!document.hidden && !current) loadSessions();
+  if (!document.hidden && deckShown()) loadSessions();
 }, 5000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !current) loadSessions(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && deckShown()) loadSessions(); });
+
+// Side panel minimise, remembered per browser. Resizing the terminal is left
+// to the ResizeObserver on #term, the same path as a keyboard or rotation.
+const panelBtn = document.getElementById('panelBtn');
+function applyPanel() {
+  const min = localStorage.getItem('gd_panel_min') === '1';
+  document.body.classList.toggle('panel-min', min);
+  panelBtn.classList.toggle('open', !min);
+  const label = min ? 'Show the session panel' : 'Hide the session panel';
+  panelBtn.title = label;
+  panelBtn.setAttribute('aria-label', label);
+}
+panelBtn.onclick = () => {
+  const min = !document.body.classList.contains('panel-min');
+  try { localStorage.setItem('gd_panel_min', min ? '1' : '0'); } catch {}
+  applyPanel();
+  if (!min) loadSessions();
+};
+applyPanel();
+function markCurrent() {
+  for (const card of deckEl.querySelectorAll('.card')) {
+    card.classList.toggle('current', card.dataset.name === current);
+  }
+}
 
 function showDeck() {
   closing = true;
@@ -625,6 +730,8 @@ function showDeck() {
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (term) { term.dispose(); term = null; fitAddon = null; }
   current = null;
+  document.body.classList.remove('in-session');
+  markCurrent();
   helpReturn = null;
   termEl.hidden = true;
   statusEl.hidden = true;
@@ -635,6 +742,8 @@ function showDeck() {
   deckEl.hidden = false;
   backBtn.hidden = true;
   titleEl.textContent = 'couchdeck';
+  document.title = 'couchdeck';
+  history.replaceState(null, '', location.pathname);
   deckFilterEl.value = '';
   loadSessions();
 }
@@ -749,7 +858,11 @@ function attach(name) {
   if (term) { term.dispose(); term = null; }
   current = name;
   reconnectDelay = 0;
-  deckEl.hidden = true;
+  // The deck stays in the DOM: CSS shows it as the side panel on a wide
+  // screen and hides it on a phone (body.in-session).
+  document.body.classList.add('in-session');
+  deckEl.hidden = false;
+  markCurrent();
   helpEl.hidden = true;
   termEl.hidden = false;
   backBtn.hidden = false;
@@ -757,6 +870,9 @@ function attach(name) {
   composeEl.value = drafts[name] || '';
   applyInputMode();
   titleEl.textContent = name;
+  // Tabs read by session name, and a reload comes back to the same session.
+  document.title = name;
+  history.replaceState(null, '', sessionUrl(name));
 
   term = new Terminal({
     fontSize: settings.font,
@@ -799,6 +915,8 @@ function connect() {
     reconnectDelay = 0;
     setStatus('');
     ws.send(JSON.stringify({ session: current, cols: term.cols, rows: term.rows }));
+    // The side panel's dots were read before this attach; refresh them now.
+    if (deckShown()) setTimeout(loadSessions, 500);
     // Compose mode leaves the keyboard down until the user taps: read first.
     if (rawMode) term.focus();
   };
@@ -1212,6 +1330,9 @@ document.getElementById('createCancel').onclick = () => createDlg.close();
 document.getElementById('createGo').onclick = async () => {
   const name = cName.value.trim() || cName.placeholder;
   if (!name) return;
+  // Open the tab now, while this is still the click: browsers block a
+  // window.open that comes after an await. It gets its address on success.
+  const tab = settings.newTab ? window.open('', '_blank') : null;
   const r = await api('/api/sessions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1222,10 +1343,15 @@ document.getElementById('createGo').onclick = async () => {
       model: (!cModel.hidden && cModel.value) || null,
     }),
   });
-  if (!r.ok) { alert((await r.json()).detail); return; }
+  if (!r.ok) {
+    if (tab) tab.close();
+    alert((await r.json()).detail);
+    return;
+  }
   createDlg.close();
   cName.value = '';
-  attach(name);
+  if (tab) { tab.location = sessionUrl(name); loadSessions(); }
+  else attach(name);
 };
 
 // --- session menu -----------------------------------------------------------
@@ -1267,10 +1393,75 @@ document.getElementById('killBtn').onclick = async () => {
   if (current === menuTarget) showDeck(); else loadSessions();
 };
 
+// --- copy sheet -------------------------------------------------------------
+// The terminal can't be selected on a phone (touch is drag-to-scroll), so the
+// server sends the recent pane text, with Claude's own line wrapping undone,
+// and the commands it found in it. Pane text is untrusted: textContent only.
+const copyDlg = document.getElementById('copyDlg');
+const copyCmds = document.getElementById('copyCmds');
+const copyText = document.getElementById('copyText');
+async function copyToClipboard(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
+  // Plain-HTTP origins have no clipboard API: the old select-and-copy path.
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed'; ta.style.opacity = '0';
+  copyDlg.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+function copiedFeedback(btn, ok) {
+  const label = btn.dataset.label || btn.textContent;
+  btn.dataset.label = label;
+  btn.textContent = ok ? 'Copied' : 'Failed';
+  btn.classList.toggle('done', ok);
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => { btn.textContent = label; btn.classList.remove('done'); }, 1500);
+}
+async function openCopySheet() {
+  if (!current) return;
+  const name = current;
+  let data;
+  try {
+    const r = await api('/api/sessions/' + encodeURIComponent(name) + '/copy');
+    if (!r.ok) { alert((await r.json()).detail); return; }
+    data = await r.json();
+  } catch { return; }
+  document.getElementById('copyTitle').textContent = 'Copy from ' + name;
+  copyCmds.replaceChildren();
+  for (const cmd of data.commands || []) {
+    const row = document.createElement('div');
+    row.className = 'cmdRow';
+    const code = document.createElement('code');
+    code.textContent = cmd;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primary';
+    btn.textContent = 'Copy';
+    btn.onclick = async () => copiedFeedback(btn, await copyToClipboard(cmd));
+    row.append(code, btn);
+    copyCmds.appendChild(row);
+  }
+  document.getElementById('copyNone').hidden = (data.commands || []).length > 0;
+  copyText.textContent = data.text || '';
+  composeEl.blur();
+  copyDlg.showModal();
+  copyText.scrollTop = copyText.scrollHeight;  // newest at the bottom, as on screen
+}
+document.getElementById('copyKey').onclick = openCopySheet;
+document.getElementById('copyClose').onclick = () => copyDlg.close();
+document.getElementById('copyAll').onclick = async (e) =>
+  copiedFeedback(e.currentTarget, await copyToClipboard(copyText.textContent));
+
 // --- settings dialog --------------------------------------------------------
 const setDlg = document.getElementById('setDlg');
 const sTheme = document.getElementById('sTheme');
 const sFont = document.getElementById('sFont');
+const sNewTab = document.getElementById('sNewTab');
 for (const n of [10, 11, 12, 13, 14, 15, 16, 18]) {
   const o = document.createElement('option');
   o.value = String(n); o.textContent = n + ' px';
@@ -1279,10 +1470,12 @@ for (const n of [10, 11, 12, 13, 14, 15, 16, 18]) {
 document.getElementById('settingsBtn').onclick = () => {
   sTheme.value = settings.theme;
   sFont.value = String(settings.font);
+  sNewTab.value = settings.newTab ? '1' : '0';
   setDlg.showModal();
 };
 sTheme.onchange = () => { settings.theme = sTheme.value; };
 sFont.onchange = () => { settings.font = parseInt(sFont.value, 10); };
+sNewTab.onchange = () => { settings.newTab = sNewTab.value === '1'; };
 document.getElementById('setClose').onclick = () => setDlg.close();
 
 // --- key bar ----------------------------------------------------------------
@@ -1403,6 +1596,11 @@ termEl.addEventListener('touchend', (e) => {
 }, { passive: false });
 
 loadSessions();
+{
+  // Opened from a deck in another tab (or reloaded mid-session).
+  const name = new URLSearchParams(location.hash.slice(1)).get('s');
+  if (name) requestAttach(name);
+}
 </script>
 </body>
 </html>

@@ -240,3 +240,34 @@ def test_taken_over_page_does_not_reattach():
     for code in ("4409", "4410"):
         branch = onclose[onclose.index(f"ev.code === {code}"):]
         assert "closing = true" in branch[:branch.index("return;")]
+
+
+def test_new_tab_option_opens_sessions_by_address():
+    # Off by default; on, a card opens #s=<name> in a new tab, and the page
+    # attaches to that hash on load (through requestAttach, so the
+    # detach-other-viewer prompt still applies).
+    assert 'id="sNewTab"' in INDEX
+    assert "localStorage.getItem('gd_newtab') === '1'" in INDEX
+    assert "window.open(sessionUrl(s.name), '_blank')" in INDEX
+    assert "new URLSearchParams({ s: name })" in INDEX  # name encoded, not concatenated
+    boot = INDEX[INDEX.rindex("loadSessions();"):]
+    assert "get('s')" in boot and "requestAttach(name)" in boot
+    # Create opens its tab before the await, or the popup blocker eats it.
+    go = INDEX[INDEX.index("getElementById('createGo').onclick"):]
+    assert go.index("window.open('', '_blank')") < go.index("await api(")
+
+
+def test_side_panel_is_the_deck_and_wide_screens_only():
+    # One list, two places: the deck itself becomes the side panel in a
+    # session, so cards, search and menus behave the same in both.
+    assert '<div id="main">\n<div id="deck">' in INDEX
+    css = INDEX[INDEX.index("@media (min-width: 900px)"):]
+    assert "body.in-session:not(.panel-min) #deck" in css[:css.index("</style>")]
+    assert "body.in-session #deck { display: none; }" in INDEX  # phones: ‹ goes back
+    attach = INDEX[INDEX.index("function attach(name)"):]
+    attach = attach[:attach.index("term = new Terminal")]
+    assert "deckEl.hidden = true" not in attach
+    assert "localStorage.setItem('gd_panel_min'" in INDEX
+    # Polls follow the panel, and clicking the open session doesn't reattach.
+    assert "deckShown()) loadSessions()" in INDEX
+    assert "if (s.name === current) return;" in INDEX

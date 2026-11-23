@@ -53,6 +53,7 @@ def projects_root(tmp_path_factory):
     root = tmp_path_factory.mktemp("projects")
     (root / "alpha").mkdir()
     (root / "beta").mkdir()
+    (root / "Gamma").mkdir()   # capitalised: must sort among the rest
     (root / ".hidden").mkdir()
     (root / "notadir").write_text("file")
     outside = root.parent / "outside-root"

@@ -31,7 +31,14 @@ before you expose it anywhere.
   keyboard), a compose bar that works around Android IME quirks, swipe to
   scroll, automatic reconnect when the phone switches networks, light and dark
   themes, and an installable PWA manifest.
+- **Copy** on the key bar opens a sheet with the commands found on screen
+  (code blocks and inline code, newest first, one Copy button each) and the
+  pane text with the agent's line wrapping undone.
+- **Wide screens** (900px and up) keep the deck as a side panel next to the
+  open session; click a card to switch. The panel button hides it.
 - **Search** the deck by session name, command or path.
+- **Settings** (⚙): theme, font size, and whether a session opens in this tab
+  or a new browser tab.
 - **Nothing is killed when you leave.** Going back to the deck just detaches;
   tmux keeps the work.
 

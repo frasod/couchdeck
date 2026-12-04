@@ -34,6 +34,12 @@ before you expose it anywhere.
 - **Copy** on the key bar opens a sheet with the commands found on screen
   (code blocks and inline code, newest first, one Copy button each) and the
   pane text with the agent's line wrapping undone.
+- **Second opinion** (⋯ on a card, or **2nd** on the key bar) brings another
+  agent into the same project directory: one already open there, or a new one.
+  The first agent's screen is saved to `.couchdeck/handoff/<session>.md` in
+  the project (the folder ignores itself in git), and the second agent opens
+  with a request to read it waiting in the compose bar. Nothing is sent until
+  you send it. Do the same from the second session to hand its answer back.
 - **Wide screens** (900px and up) keep the deck as a side panel next to the
   open session; click a card to switch. The panel button hides it.
 - **Search** the deck by session name, command or path.

@@ -22,6 +22,12 @@ os.environ["COUCHDECK_STATUS_STATE"] = f"/tmp/couchdeck-test-status-{os.getpid()
 os.environ["COUCHDECK_LAUNCHERS"] = f"/tmp/couchdeck-test-no-launchers-{os.getpid()}.json"
 # TestClient sends `Host: testserver`; the Host allowlist must know it.
 os.environ["COUCHDECK_HOSTS"] = "testserver"
+# Access settings from the surrounding shell must not reach the app under test.
+# A shell inside a tmux server that couchdeck itself started used to inherit
+# the service's environment; COUCHDECK_TAILSCALE_USERS then refused every
+# TestClient request with 403.
+for _var in ("COUCHDECK_TAILSCALE_USERS", "COUCHDECK_ALLOW_PUBLIC", "COUCHDECK_ORIGINS"):
+    os.environ.pop(_var, None)
 
 
 def load_app(projects_root=None, allow_custom_cmd=False):

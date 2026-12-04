@@ -271,3 +271,24 @@ def test_side_panel_is_the_deck_and_wide_screens_only():
     # Polls follow the panel, and clicking the open session doesn't reattach.
     assert "deckShown()) loadSessions()" in INDEX
     assert "if (s.name === current) return;" in INDEX
+
+
+def test_second_opinion_prompt_goes_to_the_compose_box_only():
+    """The handoff prompt is for the user to read and send. The page must
+    store it as a draft before attaching, keep what was already in that
+    session's box, and never write to the socket itself."""
+    fn = INDEX[INDEX.index("document.getElementById('handoffGo').onclick"):]
+    fn = fn[:fn.index("document.getElementById('killBtn')")]
+    assert "drafts[data.name] = draft ? draft + ' ' + data.prompt : data.prompt" in fn
+    assert fn.index("drafts[data.name] =") < fn.index("attach(")
+    assert "ws.send" not in fn and "innerHTML" not in fn
+
+
+def test_second_opinion_targets_are_text_and_reachable_from_both_places():
+    """Session names in the picker are attacker-influenced, like the cards."""
+    fn = INDEX[INDEX.index("function handoffGroup"):]
+    fn = fn[:fn.index("async function openHandoff")]
+    assert "o.textContent = text" in fn and "innerHTML" not in fn
+    assert "openHandoff(menuTarget)" in INDEX   # ⋯ on a card
+    assert "openHandoff(current)" in INDEX      # key bar, while attached
+    assert 'data-help="second"' in INDEX and 'id="help-second"' in INDEX

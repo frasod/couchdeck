@@ -227,7 +227,7 @@
     border-radius: 8px; padding: 10px; font-size: 15px;
   }
   #cProjectFilter { margin-bottom: 6px; }
-  dialog .row { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; align-items: center; }
+  dialog .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; justify-content: flex-end; align-items: center; }
   dialog button { padding: 9px 16px; border-radius: 8px; border: none; font-size: 15px; cursor: pointer; }
   .primary { background: var(--accent); color: var(--accent-fg); }
   .secondary { background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
@@ -292,6 +292,7 @@
     <button type="button" data-help="opencode">OpenCode</button>
     <button type="button" data-help="shell">Shell</button>
     <button type="button" data-help="agy">Antigravity</button>
+    <button type="button" data-help="second">Second opinion</button>
   </div>
   <div id="helpBody">
     <!-- Filled from the "note" fields in launchers.json; hidden when none. -->
@@ -371,6 +372,12 @@
       <p>A plain shell in the project directory. No agent, so there are no slash commands.</p>
       <p>From an agent card, <strong>Empty shell</strong> (or <strong>sh</strong> while you are attached) opens a shell in that session’s directory. If the agent is waiting on a permission question, the command is copied into the compose box. It runs when you send it.</p>
     </section>
+    <section id="help-second" hidden>
+      <h2>Second opinion</h2>
+      <p>Two agents can work in one project directory and check each other. From an agent card, <strong>Second opinion</strong> (or <strong>2nd</strong> while you are attached) asks which agent to bring in: one already open in that directory, or a new one started there.</p>
+      <p>The first agent’s screen is saved to <code>.couchdeck/handoff/&lt;session&gt;.md</code> in the project. The second agent opens with a request to read it in the compose box. Reword it if you like; it goes nowhere until you send it. To hand the answer back, do the same from the second session and pick the first.</p>
+      <p>The file holds what the terminal was showing, so a long reply may be cut off at the top. <code>.couchdeck/</code> ignores itself in git.</p>
+    </section>
     <section id="help-agy" hidden>
       <h2>Antigravity</h2>
       <p>Google’s replacement for Gemini CLI. The ＋ menu starts it as Antigravity, which runs <code>agy</code> in the project directory.</p>
@@ -407,6 +414,7 @@
   <button id="copyKey" title="Copy a command or text from the screen">Copy</button>
   <button id="pasteBtn">📋</button>
   <button id="shellKey" title="Empty shell in this directory">sh</button>
+  <button id="handoffKey" title="Second opinion from another agent in this directory">2nd</button>
 </div>
 </div><!-- #pane -->
 </div><!-- #main -->
@@ -433,10 +441,23 @@
   <div class="hint" id="sessDlgSub"></div>
   <pre id="sessDlgCmd" hidden></pre>
   <div class="hint">Empty shell opens in this directory. A command waiting on permission is copied into the box, and runs when you send it.</div>
+  <div class="hint">Second opinion hands this session’s screen to another agent in the same directory.</div>
   <div class="row">
     <button id="killBtn">Kill session</button>
+    <button id="handoffBtn" class="secondary">Second opinion</button>
     <button id="shellBtn" class="secondary">Empty shell</button>
     <button id="sessCancel" class="secondary">Close</button>
+  </div>
+</dialog>
+
+<dialog id="handoffDlg">
+  <strong id="handoffTitle">Second opinion</strong>
+  <div class="hint">This session’s screen is saved to a file in the project, and the agent you pick opens with a request to read it in the box. Nothing is sent until you send it.</div>
+  <label for="hTarget">Ask</label>
+  <select id="hTarget"></select>
+  <div class="row">
+    <button type="button" id="handoffCancel" class="secondary">Cancel</button>
+    <button type="button" id="handoffGo" class="primary">Hand over</button>
   </div>
 </dialog>
 
@@ -1386,6 +1407,74 @@ async function openShell(source) {
 }
 document.getElementById('shellBtn').onclick = () => openShell(menuTarget);
 document.getElementById('shellKey').onclick = () => openShell(current);
+// --- second opinion ---------------------------------------------------------
+// Another agent in the same directory: one already open there, or a new one.
+// The server writes this session's screen to a file and returns a prompt that
+// points at it. Like a pending command, the prompt goes into the compose box
+// and no further: sending it is the user's tap.
+const handoffDlg = document.getElementById('handoffDlg');
+const hTarget = document.getElementById('hTarget');
+let handoffSource = null;
+function handoffGroup(label, items) {
+  if (!items.length) return;
+  const g = document.createElement('optgroup');
+  g.label = label;
+  for (const [value, text] of items) {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = text;   // session names and launcher labels: text only
+    g.appendChild(o);
+  }
+  hTarget.appendChild(g);
+}
+async function openHandoff(source) {
+  if (!source) return;
+  await loadLaunchers();
+  let sessions = [];
+  try { sessions = (await (await api('/api/sessions')).json()).sessions || []; } catch {}
+  const src = sessions.find(s => s.name === source);
+  const here = src && src.path
+    ? sessions.filter(s => s.name !== source && s.path === src.path) : [];
+  const agents = launchers.filter(l => l.agent);
+  hTarget.replaceChildren();
+  handoffGroup('Open in this directory', here.map(s =>
+    ['s:' + s.name, s.command ? s.name + ' (' + s.command + ')' : s.name]));
+  handoffGroup('Start here', agents.map(l => ['l:' + l.id, l.label]));
+  // Preselect a different CLI from the one asking, when that can be told:
+  // the deck names sessions <project>-<launcher>, and the pane names its command.
+  const cmd = (src && src.command) || '';
+  const other = agents.find(l => !source.endsWith('-' + l.id) && !(cmd && l.id.startsWith(cmd)))
+    || agents[0];
+  if (here.length) hTarget.value = 's:' + here[0].name;
+  else if (other) hTarget.value = 'l:' + other.id;
+  handoffSource = source;
+  document.getElementById('handoffTitle').textContent = 'Second opinion on ' + source;
+  document.getElementById('handoffGo').disabled = !hTarget.value;
+  sessDlg.close();
+  handoffDlg.showModal();
+}
+document.getElementById('handoffBtn').onclick = () => openHandoff(menuTarget);
+document.getElementById('handoffKey').onclick = () => openHandoff(current);
+document.getElementById('handoffCancel').onclick = () => handoffDlg.close();
+document.getElementById('handoffGo').onclick = async () => {
+  const kind = hTarget.value.slice(0, 2);
+  const id = hTarget.value.slice(2);
+  if (!handoffSource || !id) return;
+  const r = await api('/api/sessions/' + encodeURIComponent(handoffSource) + '/handoff', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(kind === 's:' ? { to: id } : { launcher: id }),
+  });
+  if (!r.ok) { alert((await r.json()).detail); return; }
+  const data = await r.json();
+  // After whatever is already waiting in that session's box, not over it.
+  const draft = (drafts[data.name] || '').trim();
+  drafts[data.name] = draft ? draft + ' ' + data.prompt : data.prompt;
+  handoffDlg.close();
+  if (data.started) attach(data.name);
+  else requestAttach(data.name, false);
+};
+
 document.getElementById('killBtn').onclick = async () => {
   if (!confirm('Kill tmux session "' + menuTarget + '"?')) return;
   await api('/api/sessions/' + encodeURIComponent(menuTarget), { method: 'DELETE' });

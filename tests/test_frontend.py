@@ -273,6 +273,38 @@ def test_side_panel_is_the_deck_and_wide_screens_only():
     assert "if (s.name === current) return;" in INDEX
 
 
+def test_panel_button_at_home_opens_the_top_session():
+    css = INDEX[INDEX.index("@media (min-width: 900px)"):]
+    css = css[:css.index("</style>")]
+    assert "#panelBtn { display: inline-flex !important; }" in css  # home too
+    click = INDEX[INDEX.index("panelBtn.onclick"):]
+    click = click[:click.index("\n};")]
+    assert "if (!current) { openTopSession(); return; }" in click
+    top = INDEX[INDEX.index("function openTopSession()"):]
+    top = top[:top.index("\n}")]
+    # The first card the search shows, through the dual-attach check.
+    assert "visibleCards()[0]" in top and "requestAttach(" in top
+    assert "localStorage.setItem('gd_panel_min', '0')" in top
+
+
+def test_batch_kill_from_the_deck():
+    """Select ticks cards instead of opening them; Kill confirms the names."""
+    assert 'id="selBtn"' in INDEX and 'id="selKill"' in INDEX and 'id="selAll"' in INDEX
+    # Display rules on these would beat the hidden attribute without this.
+    assert "#deckHead[hidden], #selBar[hidden] { display: none; }" in INDEX
+    poll = INDEX[INDEX.index("async function loadSessions"):]
+    poll = poll[:poll.index("\nfunction ")]
+    assert "if (selecting) { togglePick(s.name); return; }" in poll
+    assert poll.index("togglePick") < poll.index("requestAttach(")
+    assert "picked.has(s.name)" in poll, "a poll must keep the ticks"
+    assert "renderPicks()" in poll
+    kill = INDEX[INDEX.index("selKill.onclick"):]
+    kill = kill[:kill.index("\n};")]
+    assert "confirm(" in kill and kill.index("confirm(") < kill.index("method: 'DELETE'")
+    assert "encodeURIComponent(n)" in kill
+    assert "showDeck()" in kill  # the open session was one of them
+
+
 def test_second_opinion_prompt_goes_to_the_compose_box_only():
     """The handoff prompt is for the user to read and send. The page must
     store it as a draft before attaching, keep what was already in that

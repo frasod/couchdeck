@@ -72,7 +72,8 @@
   body.in-session #deck { display: none; }
   #panelBtn { display: none !important; }
   @media (min-width: 900px) {
-    body.in-session #panelBtn { display: inline-flex !important; }
+    /* At home it opens the top session with the panel beside it. */
+    #panelBtn { display: inline-flex !important; }
     body.in-session:not(.panel-min) #deck {
       display: flex; flex: none; width: 280px; padding: 8px; gap: 6px;
       border-right: 1px solid var(--line); background: var(--bg);
@@ -112,14 +113,34 @@
   .card.attached .dot { background: var(--ok); }
   .card.busy .dot { background: var(--busy); }
   #deckEmpty, #deckNoMatch { color: var(--muted); font-size: 14px; text-align: center; padding: 30px 20px; }
-  /* Sticky inside the scrolling deck; the shadow paints over the deck's top
-     padding so cards don't peek out above the box. 16px stops iOS zooming. */
-  #deckFilter {
+  /* Search and Select, sticky inside the scrolling deck; the shadow paints over
+     the deck's top padding so cards don't peek out above it. */
+  #deckHead {
     position: sticky; top: 0; z-index: 1; flex: none; width: 100%;
+    display: flex; flex-direction: column; gap: 6px;
+    background: var(--bg); box-shadow: 0 -10px 0 var(--bg);
+  }
+  #deckHead .line { display: flex; gap: 6px; align-items: center; }
+  #deckHead[hidden], #selBar[hidden] { display: none; }
+  /* 16px stops iOS zooming on focus. */
+  #deckFilter {
+    flex: 1; min-width: 0;
     background: var(--panel); color: var(--fg); border: 1px solid var(--line);
     border-radius: 10px; padding: 10px 12px; font-size: 16px;
-    box-shadow: 0 -10px 0 var(--bg);
   }
+  #deckHead button {
+    flex: none; padding: 9px 12px; border-radius: 10px; font-size: 14px; cursor: pointer;
+    background: var(--panel); color: var(--fg); border: 1px solid var(--line);
+  }
+  #selCount { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); }
+  #selKill { background: var(--danger-bg) !important; color: var(--danger-fg) !important; }
+  #selKill:disabled { opacity: 0.45; cursor: default; }
+  /* Batch select: a box on every card; a tap ticks it instead of opening. */
+  .card .pick { display: none; flex: none; width: 18px; height: 18px; margin: 0;
+                pointer-events: none; accent-color: var(--danger-fg); }
+  body.selecting .card .pick { display: block; }
+  body.selecting .card .menu { display: none; }
+  .card.picked { border-color: var(--danger-fg); }
 
   /* --- CLI guide --- */
   #help { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
@@ -278,7 +299,17 @@
 
 <div id="main">
 <div id="deck">
-  <input id="deckFilter" type="search" placeholder="Search sessions…" aria-label="Search sessions" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" hidden>
+  <div id="deckHead" hidden>
+    <div class="line">
+      <input id="deckFilter" type="search" placeholder="Search sessions…" aria-label="Search sessions" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" id="selBtn" title="Pick several sessions to kill at once">Select</button>
+    </div>
+    <div class="line" id="selBar" hidden>
+      <span id="selCount">Tap sessions to pick them</span>
+      <button type="button" id="selAll" title="Pick every session the search shows">All</button>
+      <button type="button" id="selKill" disabled>Kill</button>
+    </div>
+  </div>
   <div id="deckNoMatch" hidden>No session matches.</div>
   <div id="deckEmpty" hidden>No tmux sessions. Tap ＋ to start a coding agent in a project.</div>
 </div>
@@ -506,6 +537,7 @@ const deckEl = document.getElementById('deck');
 const deckEmptyEl = document.getElementById('deckEmpty');
 const deckFilterEl = document.getElementById('deckFilter');
 const deckNoMatchEl = document.getElementById('deckNoMatch');
+const deckHeadEl = document.getElementById('deckHead');
 const helpEl = document.getElementById('help');
 const termEl = document.getElementById('term');
 const statusEl = document.getElementById('status');
@@ -521,6 +553,9 @@ let rawMode = localStorage.getItem('gd_raw') === '1';
 const drafts = {};  // unsent compose text, per session
 
 let term = null, fitAddon = null, ws = null, current = null;
+// Batch kill: while selecting, a card tap ticks it instead of opening it.
+let selecting = false;
+const picked = new Set();
 let ctrlArmed = false, longPressTimer = null;
 let reconnectTimer = null, reconnectDelay = 0, closing = false;
 
@@ -578,7 +613,7 @@ async function loadSessions() {
   try { data = await (await api('/api/sessions')).json(); } catch { return; }
   const sessions = data.sessions || [];
   deckEmptyEl.hidden = sessions.length > 0;
-  deckFilterEl.hidden = sessions.length === 0;
+  deckHeadEl.hidden = sessions.length === 0;
   const seen = new Set();
   for (const s of sessions) {
     seen.add(s.name);
@@ -592,6 +627,14 @@ async function loadSessions() {
       // with createTextNode, never concatenate into innerHTML
       card = document.createElement('div');
       card.dataset.name = s.name;
+
+      // Shown only while picking sessions to kill; the card's click ticks it.
+      const pick = document.createElement('input');
+      pick.type = 'checkbox';
+      pick.className = 'pick';
+      pick.tabIndex = -1;
+      pick.setAttribute('aria-hidden', 'true');
+      card.appendChild(pick);
 
       const dot = document.createElement('span');
       dot.className = 'dot';
@@ -632,7 +675,8 @@ async function loadSessions() {
       deckEl.appendChild(card);
     }
     card.className = 'card' + (s.attached ? ' attached' : '') + (busy ? ' busy' : '')
-      + (s.name === current ? ' current' : '');
+      + (s.name === current ? ' current' : '') + (picked.has(s.name) ? ' picked' : '');
+    card.querySelector('.pick').checked = picked.has(s.name);
     card.dataset.attached = s.attached ? '1' : '0';
     card.dataset.sub = subText;
     card.dataset.pending = s.pending || '';
@@ -671,6 +715,7 @@ async function loadSessions() {
         e.preventDefault();
         return;
       }
+      if (selecting) { togglePick(s.name); return; }
       if (s.name === current) return;  // side panel: already open here
       if (settings.newTab) { window.open(sessionUrl(s.name), '_blank'); return; }
       requestAttach(s.name, !!s.attached);
@@ -683,7 +728,10 @@ async function loadSessions() {
   for (const card of [...deckEl.querySelectorAll('.card')]) {
     if (!seen.has(card.dataset.name)) card.remove();
   }
+  // A session that went away (killed elsewhere) can't stay picked.
+  for (const name of [...picked]) if (!seen.has(name)) picked.delete(name);
   filterDeck();
+  renderPicks();
 }
 
 // Hides non-matching cards in place (cards are divs, so `hidden` works in
@@ -697,7 +745,7 @@ function filterDeck() {
     card.hidden = !terms.every(t => hay.includes(t));
     if (!card.hidden) shown++;
   }
-  deckNoMatchEl.hidden = !terms.length || shown > 0 || deckFilterEl.hidden;
+  deckNoMatchEl.hidden = !terms.length || shown > 0 || deckHeadEl.hidden;
 }
 deckFilterEl.addEventListener('input', filterDeck);
 deckFilterEl.addEventListener('keydown', (e) => {
@@ -711,6 +759,68 @@ deckFilterEl.addEventListener('keydown', (e) => {
     filterDeck();
   }
 });
+
+// --- batch kill ---------------------------------------------------------------
+// Select puts a box on every card. All picks what the search shows, so
+// "weekly" then All then Kill clears a batch of review sessions. Picks survive
+// a change of search, and the confirm lists every name before anything dies.
+const selBtn = document.getElementById('selBtn');
+const selBar = document.getElementById('selBar');
+const selAll = document.getElementById('selAll');
+const selKill = document.getElementById('selKill');
+const selCount = document.getElementById('selCount');
+function visibleCards() {
+  return [...deckEl.querySelectorAll('.card')].filter(c => !c.hidden);
+}
+function renderPicks() {
+  for (const card of deckEl.querySelectorAll('.card')) {
+    const on = picked.has(card.dataset.name);
+    card.classList.toggle('picked', on);
+    card.querySelector('.pick').checked = on;
+  }
+  const n = picked.size;
+  selCount.textContent = n ? n + ' picked' : 'Tap sessions to pick them';
+  selKill.textContent = n ? 'Kill ' + n : 'Kill';
+  selKill.disabled = n === 0;
+  const vis = visibleCards();
+  selAll.textContent = vis.length && vis.every(c => picked.has(c.dataset.name)) ? 'None' : 'All';
+}
+function togglePick(name) {
+  if (picked.has(name)) picked.delete(name); else picked.add(name);
+  renderPicks();
+}
+function setSelecting(on) {
+  selecting = on;
+  picked.clear();
+  document.body.classList.toggle('selecting', on);
+  selBar.hidden = !on;
+  selBtn.textContent = on ? 'Cancel' : 'Select';
+  renderPicks();
+}
+selBtn.onclick = () => setSelecting(!selecting);
+selAll.onclick = () => {
+  const vis = visibleCards();
+  const all = vis.length && vis.every(c => picked.has(c.dataset.name));
+  for (const c of vis) { if (all) picked.delete(c.dataset.name); else picked.add(c.dataset.name); }
+  renderPicks();
+};
+selKill.onclick = async () => {
+  const names = [...picked];
+  if (!names.length) return;
+  const list = names.slice(0, 15).join('\n') + (names.length > 15 ? '\n… and ' + (names.length - 15) + ' more' : '');
+  if (!confirm('Kill ' + names.length + ' tmux session' + (names.length === 1 ? '' : 's') + '?\n\n' + list)) return;
+  selKill.disabled = true;
+  const failed = (await Promise.all(names.map(async n => {
+    try {
+      const r = await api('/api/sessions/' + encodeURIComponent(n), { method: 'DELETE' });
+      return r.ok ? null : n;
+    } catch { return n; }
+  }))).filter(Boolean);
+  const killedCurrent = current && names.includes(current) && !failed.includes(current);
+  setSelecting(false);
+  if (failed.length) alert('Could not kill: ' + failed.join(', '));
+  if (killedCurrent) showDeck(); else loadSessions();
+};
 
 // Poll while the deck is on screen (home, or the side panel next to a
 // session), so the green/amber dots mean something. Paused when the tab is
@@ -727,12 +837,23 @@ const panelBtn = document.getElementById('panelBtn');
 function applyPanel() {
   const min = localStorage.getItem('gd_panel_min') === '1';
   document.body.classList.toggle('panel-min', min);
-  panelBtn.classList.toggle('open', !min);
-  const label = min ? 'Show the session panel' : 'Hide the session panel';
+  panelBtn.classList.toggle('open', !min && !!current);
+  const label = !current ? 'Open the top session with the session panel'
+    : min ? 'Show the session panel' : 'Hide the session panel';
   panelBtn.title = label;
   panelBtn.setAttribute('aria-label', label);
 }
+// At home there is no panel to toggle: open the first card the search shows,
+// with the panel beside it.
+function openTopSession() {
+  const top = visibleCards()[0];
+  if (!top) return;
+  try { localStorage.setItem('gd_panel_min', '0'); } catch {}
+  applyPanel();
+  requestAttach(top.dataset.name, top.dataset.attached === '1');
+}
 panelBtn.onclick = () => {
+  if (!current) { openTopSession(); return; }
   const min = !document.body.classList.contains('panel-min');
   try { localStorage.setItem('gd_panel_min', min ? '1' : '0'); } catch {}
   applyPanel();
@@ -753,6 +874,7 @@ function showDeck() {
   current = null;
   document.body.classList.remove('in-session');
   markCurrent();
+  applyPanel();
   helpReturn = null;
   termEl.hidden = true;
   statusEl.hidden = true;
@@ -884,6 +1006,7 @@ function attach(name) {
   document.body.classList.add('in-session');
   deckEl.hidden = false;
   markCurrent();
+  applyPanel();
   helpEl.hidden = true;
   termEl.hidden = false;
   backBtn.hidden = false;

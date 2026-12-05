@@ -41,8 +41,11 @@ before you expose it anywhere.
   with a request to read it waiting in the compose bar. Nothing is sent until
   you send it. Do the same from the second session to hand its answer back.
 - **Wide screens** (900px and up) keep the deck as a side panel next to the
-  open session; click a card to switch. The panel button hides it.
+  open session; click a card to switch. The panel button hides it; at home
+  it opens the top session with the panel beside it.
 - **Search** the deck by session name, command or path.
+- **Select** (next to search) kills several sessions at once: tick cards, or
+  **All** for every card the search shows, then **Kill**.
 - **Settings** (⚙): theme, font size, and whether a session opens in this tab
   or a new browser tab.
 - **Nothing is killed when you leave.** Going back to the deck just detaches;

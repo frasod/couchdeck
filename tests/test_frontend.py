@@ -302,7 +302,7 @@ def test_batch_kill_from_the_deck():
     kill = kill[:kill.index("\n};")]
     assert "confirm(" in kill and kill.index("confirm(") < kill.index("method: 'DELETE'")
     assert "encodeURIComponent(n)" in kill
-    assert "showDeck()" in kill  # the open session was one of them
+    assert "afterKillingCurrent(names)" in kill  # the open session was one of them
 
 
 def test_second_opinion_prompt_goes_to_the_compose_box_only():
@@ -324,3 +324,18 @@ def test_second_opinion_targets_are_text_and_reachable_from_both_places():
     assert "openHandoff(menuTarget)" in INDEX   # ⋯ on a card
     assert "openHandoff(current)" in INDEX      # key bar, while attached
     assert 'data-help="second"' in INDEX and 'id="help-second"' in INDEX
+
+
+def test_killing_the_open_session_keeps_the_side_panel():
+    """Killing the session on screen used to drop back to the home deck, which
+    closed the side panel. With the panel showing it moves to a neighbour."""
+    single = INDEX[INDEX.index("document.getElementById('killBtn').onclick"):]
+    single = single[:single.index("\n};")]
+    assert "afterKillingCurrent([menuTarget])" in single
+    assert "showDeck()" not in single
+    fn = INDEX[INDEX.index("async function afterKillingCurrent"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert "deckShown()" in fn          # a phone, or the panel minimised: go home
+    assert "!x.attached" in fn          # never kick another device to do it
+    assert "!killed.includes(" in fn    # a batch kill can take the neighbours too
+    assert "showDeck()" in fn and "attach(next.dataset.name)" in fn

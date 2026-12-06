@@ -819,7 +819,7 @@ selKill.onclick = async () => {
   const killedCurrent = current && names.includes(current) && !failed.includes(current);
   setSelecting(false);
   if (failed.length) alert('Could not kill: ' + failed.join(', '));
-  if (killedCurrent) showDeck(); else loadSessions();
+  if (killedCurrent) afterKillingCurrent(names); else loadSessions();
 };
 
 // Poll while the deck is on screen (home, or the side panel next to a
@@ -864,6 +864,28 @@ function markCurrent() {
   for (const card of deckEl.querySelectorAll('.card')) {
     card.classList.toggle('current', card.dataset.name === current);
   }
+}
+
+// The open session was just killed. With the side panel showing, move to the
+// neighbouring card and keep the panel; without it (a phone, or the panel
+// minimised) go home. A neighbour open on another device is passed over:
+// taking it means kicking that device, which nobody asked for here.
+async function afterKillingCurrent(killed) {
+  let next = null;
+  if (deckShown()) {
+    let free = new Set();
+    try {
+      const data = await (await api('/api/sessions')).json();
+      free = new Set((data.sessions || []).filter(x => !x.attached).map(x => x.name));
+    } catch {}
+    const cards = visibleCards();
+    const i = cards.findIndex(c => c.dataset.name === current);
+    const ok = c => !killed.includes(c.dataset.name) && free.has(c.dataset.name);
+    next = cards.slice(i + 1).find(ok) || cards.slice(0, Math.max(i, 0)).reverse().find(ok) || null;
+  }
+  if (!next) { showDeck(); return; }
+  attach(next.dataset.name);
+  loadSessions();
 }
 
 function showDeck() {
@@ -1602,7 +1624,7 @@ document.getElementById('killBtn').onclick = async () => {
   if (!confirm('Kill tmux session "' + menuTarget + '"?')) return;
   await api('/api/sessions/' + encodeURIComponent(menuTarget), { method: 'DELETE' });
   sessDlg.close();
-  if (current === menuTarget) showDeck(); else loadSessions();
+  if (current === menuTarget) afterKillingCurrent([menuTarget]); else loadSessions();
 };
 
 // --- copy sheet -------------------------------------------------------------

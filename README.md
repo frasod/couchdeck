@@ -41,7 +41,7 @@ before you expose it anywhere.
     reader is built from saved session files and has not been run against a
     live Codex. Other CLIs and plain shells open as a terminal.
 - **Upload a file to a session.** The paperclip next to the send button
-  saves a file from the phone or desk (a screenshot, a PDF; up to 50 MB)
+  saves a file from your phone or computer (a screenshot, a PDF; up to 50 MB)
   into `.uploads/` in the session's directory and puts its path in the box
   you type in, so you can tell the agent what to do with it. The folder
   keeps itself out of git. Nothing is sent until you press send.
@@ -71,6 +71,8 @@ before you expose it anywhere.
 - **Wide screens** (900px and up) keep the deck as a side panel next to the
   open session; click a card to switch. The panel button hides it; at home
   it opens the top session with the panel beside it.
+- **The shell button** (next to **CLIs**) opens a plain shell in your home
+  directory.
 - **Search** the deck by session name, command or path.
 - **Filter by CLI**: the chips under the search show only one CLI's sessions
   (Claude Code, Grok, Shell and so on). Tap the chip again, or **All**, for

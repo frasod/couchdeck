@@ -103,6 +103,32 @@ def test_projects_sort_ignores_case(client, auth):
     assert projects.index("alpha") < projects.index("beta") < projects.index("Gamma")
 
 
+def test_repos_inside_a_plain_folder_are_listed_and_open(client, auth, session_name, projects_root):
+    """A folder of separate repos: each repo is a pick, placed after the folder."""
+    group = projects_root / "delta"
+    (group / "one" / ".git").mkdir(parents=True, exist_ok=True)
+    (group / "Two" / ".git").mkdir(parents=True, exist_ok=True)
+    (group / "plain").mkdir(exist_ok=True)
+    (group / ".dot" / ".git").mkdir(parents=True, exist_ok=True)
+    projects = client.get("/api/projects", headers=auth).json()["projects"]
+    i = projects.index("delta")
+    assert projects[i + 1:i + 3] == ["delta/one", "delta/Two"]
+    assert "delta/plain" not in projects and "delta/.dot" not in projects
+    name = session_name()
+    r = client.post("/api/sessions", json={"name": name, "project": "delta/one"}, headers=auth)
+    assert r.status_code == 200, r.text
+    path = tmux("list-panes", "-t", f"={name}", "-F", "#{pane_current_path}").stdout.strip()
+    assert path.endswith("/delta/one")
+
+
+def test_a_repo_does_not_list_what_is_inside_it(client, auth, projects_root):
+    repo = projects_root / "epsilon"
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    (repo / "vendored" / ".git").mkdir(parents=True, exist_ok=True)
+    projects = client.get("/api/projects", headers=auth).json()["projects"]
+    assert "epsilon" in projects and "epsilon/vendored" not in projects
+
+
 # --- delete ------------------------------------------------------------------
 
 def test_delete_is_exact_match_not_prefix(client, auth, session_name):

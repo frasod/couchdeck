@@ -25,16 +25,16 @@
      use, New York on iPhone and Noto Serif on Android. Weights stay light,
      500 where the old look used 600. */
   :root {
-    --bg: #faf9f5; --panel: #ffffff; --line: #dedcd1; --fg: #141413;
-    --muted: #73726c; --accent: #c2457a; --accent-fg: #ffffff;
+    --bg: #f1f2f3; --panel: #ffffff; --line: #c6c9ce; --fg: #111315;
+    --muted: #5c6168; --accent: #c2457a; --accent-fg: #ffffff;
     --ok: #2ea043; --busy: #b8860b; --danger-bg: #fbe3e6; --danger-fg: #b3232b;
     --sans: ui-sans-serif, -apple-system, system-ui, "Segoe UI", Roboto, "Inter", sans-serif;
     --serif: ui-serif, "New York", "Iowan Old Style", Georgia, "Noto Serif", "Source Serif 4", serif;
   }
   html[data-theme="dark"] {
-    --bg: #262624; --panel: #30302e; --line: #44433f; --fg: #faf9f5;
-    --muted: #a6a39b; --accent: #d65f8f; --accent-fg: #ffffff;
-    --ok: #2ea043; --busy: #d99a1a; --danger-bg: #3d2420; --danger-fg: #ff8a7a;
+    --bg: #16181a; --panel: #202326; --line: #3c4046; --fg: #eceef0;
+    --muted: #9aa0a7; --accent: #d65f8f; --accent-fg: #ffffff;
+    --ok: #2ea043; --busy: #d99a1a; --danger-bg: #3a2024; --danger-fg: #ff8a7a;
   }
 
   html, body { height: 100%; overscroll-behavior: none; }
@@ -52,15 +52,15 @@
   #title { font-size: 15px; font-weight: 500; flex: 1; min-width: 0;
            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #topbar button {
-    padding: 8px 12px; border-radius: 8px; background: var(--bg); color: var(--fg);
+    padding: 8px 12px; border-radius: 0; background: var(--bg); color: var(--fg);
     border: 1px solid var(--line); font-size: 15px; flex: none; cursor: pointer;
   }
   /* Inline SVG: iOS ignores font-size on ⟳, and ＋/⚙ render thin. */
-  #refreshBtn, #newBtn, #settingsBtn, #panelBtn {
+  #refreshBtn, #newBtn, #settingsBtn, #panelBtn, #hostShellBtn {
     display: inline-flex; align-items: center; justify-content: center;
     padding: 8px 10px; line-height: 0;
   }
-  #refreshBtn svg, #newBtn svg, #settingsBtn svg, #panelBtn svg { width: 20px; height: 20px; display: block; }
+  #refreshBtn svg, #newBtn svg, #settingsBtn svg, #panelBtn svg, #hostShellBtn svg { width: 20px; height: 20px; display: block; }
 
   /* --- layout: session panel on the left, the open session on the right --- */
   #main { flex: 1; display: flex; min-height: 0; }
@@ -78,9 +78,14 @@
       display: flex; flex: none; width: 280px; padding: 8px; gap: 6px;
       border-right: 1px solid var(--line); background: var(--bg);
     }
-    body.in-session #deck .card { padding: 9px 10px; border-radius: 10px; }
+    body.in-session #deck .card { padding: 9px 10px; border-radius: 0; }
     body.in-session #deck .card .preview { display: none; }
-    body.in-session #deck .card.current { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+    /* The left edge keeps the colour of the card's CLI, so the open session
+       is ringed instead of barred. */
+    body.in-session #deck .card.current {
+      border-color: var(--accent); border-left-color: var(--kind, var(--accent));
+      box-shadow: inset 0 0 0 1px var(--accent);
+    }
     body.in-session #panelBtn.open { color: var(--accent); }
   }
 
@@ -89,7 +94,7 @@
           overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .card {
     display: flex; align-items: center; gap: 10px; padding: 12px 14px;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 0;
     cursor: pointer;
   }
   .card .body { flex: 1; min-width: 0; }
@@ -101,10 +106,10 @@
   .card .preview { margin-top: 6px; font: 11.5px/1.35 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
                    color: var(--muted); }
   .card .preview div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card .menu { flex: none; padding: 6px 10px; border-radius: 8px; background: var(--bg);
+  .card .menu { flex: none; padding: 6px 10px; border-radius: 0; background: var(--bg);
                 border: 1px solid var(--line); color: var(--muted); font-size: 15px; cursor: pointer; }
   .card .badge {
-    flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+    flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 0;
     background: var(--busy); color: #fff; font: 700 11px/18px var(--sans);
     text-align: center;
   }
@@ -112,6 +117,27 @@
   .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
   .card.attached .dot { background: var(--ok); }
   .card.busy .dot { background: var(--busy); }
+  /* Lost with the tmux server (a reboot); opening it brings it back. */
+  .card.saved { border-style: dashed; }
+  .card.saved .dot { background: none; box-shadow: inset 0 0 0 2px var(--muted); }
+  .card.saved .name { color: var(--muted); }
+  /* One group per CLI: a header, and a stripe of the group's colour down each
+     of its cards. The dot still means attached, busy or idle. */
+  .card { border-left: 4px solid var(--kind, var(--line)); }
+  .group {
+    display: flex; align-items: center; gap: 8px; flex: none; width: 100%;
+    margin: 6px 0 -2px; padding: 6px 4px; background: none; border: 0; border-radius: 0;
+    color: var(--muted); font: 500 12px/1.2 var(--sans); letter-spacing: .05em;
+    text-transform: uppercase; text-align: left; cursor: pointer;
+  }
+  .group[hidden] { display: none; }
+  .group .sw { flex: none; width: 10px; height: 10px; border-radius: 0; background: var(--kind, var(--muted)); }
+  .group .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .group .count { flex: none; font-variant-numeric: tabular-nums; }
+  /* Drawn, not a glyph: arrows render thin or as emoji on some phones. */
+  .group .chev { flex: none; width: 6px; height: 6px; margin: 0 6px 3px 2px; border: solid currentColor;
+                 border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .group.folded .chev { transform: rotate(-45deg); margin-bottom: 0; }
   #deckEmpty, #deckNoMatch { color: var(--muted); font-size: 14px; text-align: center; padding: 30px 20px; }
   /* Search and Select, sticky inside the scrolling deck; the shadow paints over
      the deck's top padding so cards don't peek out above it. */
@@ -122,14 +148,28 @@
   }
   #deckHead .line { display: flex; gap: 6px; align-items: center; }
   #deckHead[hidden], #selBar[hidden] { display: none; }
+  /* One chip per CLI that has sessions; a tap shows only that CLI's. On a
+     phone the row scrolls sideways and stays one line. */
+  #kindBar { gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  #kindBar[hidden] { display: none; }
+  /* With a mouse there is no swipe: wrap onto more lines instead. */
+  @media (hover: hover) { #kindBar { flex-wrap: wrap; overflow-x: visible; } }
+  #kindBar::-webkit-scrollbar { display: none; }
+  #deckHead #kindBar button {
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px; font-size: 13px; white-space: nowrap;
+  }
+  #kindBar button .sw { flex: none; width: 9px; height: 9px; background: var(--kind, var(--muted)); }
+  #kindBar button .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+  #deckHead #kindBar button.on { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  #kindBar button.on .n { color: inherit; }
   /* 16px stops iOS zooming on focus. */
   #deckFilter {
     flex: 1; min-width: 0;
     background: var(--panel); color: var(--fg); border: 1px solid var(--line);
-    border-radius: 10px; padding: 10px 12px; font-size: 16px;
+    border-radius: 0; padding: 10px 12px; font-size: 16px;
   }
   #deckHead button {
-    flex: none; padding: 9px 12px; border-radius: 10px; font-size: 14px; cursor: pointer;
+    flex: none; padding: 9px 12px; border-radius: 0; font-size: 14px; cursor: pointer;
     background: var(--panel); color: var(--fg); border: 1px solid var(--line);
   }
   #selCount { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); }
@@ -150,7 +190,7 @@
     -webkit-overflow-scrolling: touch;
   }
   #helpTabs button {
-    flex: none; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line);
+    flex: none; padding: 8px 12px; border-radius: 0; border: 1px solid var(--line);
     background: var(--bg); color: var(--fg); font-size: 14px; font-weight: 500; cursor: pointer;
   }
   #helpTabs button.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
@@ -158,7 +198,7 @@
   #helpBody section h2 { font: 500 19px/1.3 var(--serif); margin: 0 0 6px; }
   #helpBody p, #helpBody li { font: 15px/1.5 var(--serif); }
   #helpBody .note {
-    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 0;
     padding: 10px 12px; margin: 0 0 12px;
   }
   #helpBody #launcherNotes h3 { margin-top: 0; }
@@ -206,15 +246,22 @@
     flex: 1; min-width: 0; margin: 0; display: block; resize: none;
     /* 16px: iOS zooms the page when a smaller-font field takes focus. */
     font: 16px/1.35 var(--sans);
-    padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+    padding: 9px 10px; border-radius: 0; border: 1px solid var(--line);
     background: var(--bg); color: var(--fg); max-height: 7.5em; overflow-y: auto;
     /* Keep text editable; hide the iOS Copy/Look Up bubble on long-press. */
     -webkit-touch-callout: none;
   }
   #sendBtn {
-    flex: none; min-width: 46px; padding: 9px 12px; border-radius: 10px; border: none;
+    flex: none; min-width: 46px; padding: 9px 12px; border-radius: 0; border: none;
     background: var(--accent); color: var(--accent-fg); font-size: 16px; font-weight: 500; cursor: pointer;
   }
+  #attachBtn {
+    flex: none; min-width: 42px; padding: 8px 10px; border-radius: 0; cursor: pointer;
+    border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  #attachBtn svg { width: 20px; height: 20px; display: block; }
+  #attachBtn:disabled { opacity: .5; }
   #composebar:not([hidden]) + #ctrlbar { border-top: none; padding-top: 8px; }
 
   /* --- key bar --- */
@@ -224,7 +271,7 @@
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
   #ctrlbar button {
-    flex: none; min-width: 42px; padding: 9px 10px; border-radius: 8px; background: var(--bg);
+    flex: none; min-width: 42px; padding: 9px 10px; border-radius: 0; background: var(--bg);
     border: 1px solid var(--line); color: var(--fg); font-size: 14px; font-weight: 500; cursor: pointer;
   }
   #ctrlbar button.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
@@ -236,20 +283,157 @@
   #hideKbBtn .kbShow, #hideKbBtn.kbDown .kbHide { display: none; }
   #hideKbBtn.kbDown .kbShow { display: block; }
 
+  /* --- chat view --- */
+  /* The conversation, read from the agent's own transcript and drawn over the
+     terminal. The terminal stays attached underneath at its own size, so the
+     switch back is instant and what is typed here still goes through it. */
+  #term { position: relative; }
+  /* It keeps that size when the soft keyboard shrinks #term, so it is taller
+     than its box: unhidden, it would lie over the compose box and take its taps. */
+  .chat-mode #term { overflow: hidden; }
+  .chat-mode #term .xterm { visibility: hidden; }
+  #chat {
+    position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
+    background: var(--bg); color: var(--fg); touch-action: pan-y;
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+  /* The whole width, with type that grows with the window, not a narrow column. */
+  #chatScroll {
+    flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain; padding: 14px clamp(12px, 4vw, 72px) 20px;
+    font-size: clamp(15px, 0.55vw + 9.5px, 19px); line-height: 1.55;
+  }
+  #chatLog { display: flex; flex-direction: column; gap: 14px; }
+  #chatEarlier, #chatState button, .codebar button {
+    font: 500 13px/1 var(--sans); padding: 8px 12px; border-radius: 0; cursor: pointer;
+    background: var(--panel); color: var(--fg); border: 1px solid var(--line);
+  }
+  #chatEarlier { display: block; margin: 0 auto 14px; }
+  .msg { min-width: 0; overflow-wrap: anywhere; }
+  .msg.user {
+    align-self: flex-end; max-width: min(85%, 60em); white-space: pre-wrap;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 0; padding: 9px 14px;
+  }
+  /* Typed here but not yet in the transcript (or queued behind a running turn). */
+  .msg.user.echo { opacity: .55; }
+  /* #term above the chat forbids selecting; say again, on the text itself,
+     that a long-press may select it. */
+  #chat .msg, #chat .msg *, #chat .step pre, #chat .note {
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default;
+  }
+  /* Copy a whole message: a quiet text button under it, on the message's side. */
+  .mcopy {
+    align-self: flex-start; margin: -14px 0 -8px; padding: 10px 12px 10px 0; background: none; border: 0;
+    border-radius: 0; color: var(--muted); font: 500 12px/1 var(--sans); cursor: pointer;
+  }
+  .mcopy.mine { align-self: flex-end; padding: 10px 0 10px 12px; }
+  .mcopy:hover { color: var(--fg); }
+  .mcopy.done { color: var(--ok); }
+  .msg.bot { font-family: var(--serif); }
+  .msg.bot > :first-child { margin-top: 0; }
+  .msg.bot > :last-child { margin-bottom: 0; }
+  .msg.bot p, .msg.bot ul, .msg.bot ol, .msg.bot blockquote { margin: 0 0 .7em; }
+  .msg.bot ul, .msg.bot ol { padding-left: 1.5em; }
+  .msg.bot li { margin: .2em 0; }
+  .msg.bot li > ul, .msg.bot li > ol { margin: .2em 0 0; }
+  .msg.bot h3, .msg.bot h4, .msg.bot h5 { font-family: var(--sans); font-weight: 600; line-height: 1.25; margin: 1.1em 0 .45em; }
+  .msg.bot h3 { font-size: 1.25em; } .msg.bot h4 { font-size: 1.1em; } .msg.bot h5 { font-size: 1em; }
+  .msg.bot a { color: var(--accent); }
+  .msg.bot hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+  .msg.bot blockquote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--muted); }
+  .msg.bot code, .step pre {
+    font-family: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+  .msg.bot :not(pre) > code {
+    font-size: .86em; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 0; padding: .05em .35em;
+  }
+  .code { border: 1px solid var(--line); border-radius: 0; background: var(--panel); margin: 0 0 .8em; overflow: hidden; }
+  .codebar { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+             padding: 4px 5px 4px 12px; border-bottom: 1px solid var(--line);
+             font: 12px/1 var(--sans); color: var(--muted); }
+  .codebar button { padding: 6px 10px; font-size: 12px; background: var(--bg); }
+  .codebar button.done { color: var(--ok); }
+  .code pre { margin: 0; padding: 10px 12px; overflow-x: auto; white-space: pre; font-size: 13px; line-height: 1.45; }
+  .tablewrap { overflow-x: auto; margin: 0 0 .8em; }
+  .msg.bot table { border-collapse: collapse; font-family: var(--sans); font-size: .9em; }
+  .msg.bot th, .msg.bot td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; }
+  .msg.bot th { background: var(--panel); font-weight: 600; }
+  /* Tool calls: one folded line per run of them, so replies stay readable. */
+  .steps, .step { font-family: var(--sans); }
+  .steps { font-size: .84em; color: var(--muted); border: 1px solid var(--line);
+           border-radius: 0; background: var(--panel); min-width: 0; }
+  .steps > summary, .step > summary {
+    display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; min-width: 0;
+  }
+  .steps > summary::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
+  .steps > summary { padding: 8px 12px; }
+  .steps .what, .step .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .steps .what b, .step .what b { font-weight: 500; color: var(--fg); }
+  .tw { flex: none; width: 6px; height: 6px; margin-right: 2px; border: solid currentColor;
+        border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  details[open] > summary > .tw { transform: rotate(45deg); }
+  .steplist { border-top: 1px solid var(--line); padding: 4px 0; }
+  .step > summary { padding: 6px 12px; }
+  .steps.single .step > summary { display: none; }
+  .steps.single .step pre { margin: 8px 12px; }
+  .step.error .what b { color: var(--danger-fg); }
+  .step pre { margin: 0 12px 8px 26px; padding: 8px 10px; border-radius: 0; background: var(--bg);
+              border: 1px solid var(--line); color: var(--fg); font-size: 12px; line-height: 1.4;
+              white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22em; overflow-y: auto; }
+  .note { align-self: center; font: 12px/1.3 var(--sans); color: var(--muted); text-align: center; }
+  #chatState { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px;
+               font: 14px/1.3 var(--sans); color: var(--muted); }
+  #chatState.ask { color: var(--fg); background: var(--panel); border: 1px solid var(--busy);
+                   border-radius: 0; padding: 10px 12px; }
+  #chatState code { font: 12.5px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+                    overflow-wrap: anywhere; flex: 1 1 100%; }
+  #chatState .dots { display: inline-flex; gap: 4px; }
+  #chatState .dots i { width: 6px; height: 6px; border-radius: 0; background: var(--accent);
+                       animation: chatdot 1.2s infinite ease-in-out; }
+  #chatState .dots i:nth-child(2) { animation-delay: .15s; }
+  #chatState .dots i:nth-child(3) { animation-delay: .3s; }
+  @keyframes chatdot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #chatState .dots i { animation: none; } }
+  #chatLatest {
+    position: absolute; right: 14px; bottom: 12px; z-index: 6; padding: 9px 14px; border-radius: 0;
+    font: 500 13px/1 var(--sans); background: var(--accent); color: var(--accent-fg); border: 0;
+    box-shadow: 0 2px 8px #0003; cursor: pointer;
+  }
+  /* In chat the composer is a card: the box on top, Terminal and Stop under it,
+     where the key bar is in the terminal. */
+  #chatTools { display: flex; flex: 1; gap: 6px; align-items: center; min-width: 0;
+               overflow-x: auto; scrollbar-width: none; }
+  #chatTools::-webkit-scrollbar { display: none; }
+  #chatTools button { flex: none; white-space: nowrap; }
+  /* A phone fits Terminal, Stop and both copies on one line only when tight. */
+  @media (max-width: 430px) { #composebar #chatTools { gap: 4px; } #composebar #chatTools button { padding: 10px 4px; font-size: 13px; } }
+  #chatTools button, #toChatBtn {
+    padding: 9px 12px; border-radius: 0; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--line); font: 500 14px/1.2 var(--sans); cursor: pointer;
+  }
+  #chatStopBtn { color: var(--danger-fg); border-color: var(--danger-fg); }
+  #ctrlbar #toChatBtn { color: var(--accent); border-color: var(--accent); }
+  #chatTools button.done { color: var(--ok); }
+  body.chat-mode #ctrlbar { display: none; }
+  body.chat-mode #composebar { flex-wrap: wrap; padding: 10px 10px 12px; row-gap: 8px; }
+  body.chat-mode #compose { flex: 1 1 100%; }
+
   /* --- dialogs --- */
   dialog {
-    background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 12px;
+    background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 0;
     padding: 18px; width: min(92vw, 400px);
   }
   dialog::backdrop { background: #0009; }
   dialog label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
   dialog input, dialog select {
     width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--line);
-    border-radius: 8px; padding: 10px; font-size: 15px;
+    border-radius: 0; padding: 10px; font-size: 15px;
   }
   #cProjectFilter { margin-bottom: 6px; }
   dialog .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; justify-content: flex-end; align-items: center; }
-  dialog button { padding: 9px 16px; border-radius: 8px; border: none; font-size: 15px; cursor: pointer; }
+  dialog button { padding: 9px 16px; border-radius: 0; border: none; font-size: 15px; cursor: pointer; }
   .primary { background: var(--accent); color: var(--accent-fg); }
   .secondary { background: var(--bg); color: var(--fg); border: 1px solid var(--line); }
   #killBtn { background: var(--danger-bg); color: var(--danger-fg); margin-right: auto; }
@@ -263,7 +447,7 @@
   #copyDlg .head h3 { flex: 1; }
   #copyCmds { display: flex; flex-direction: column; gap: 6px; flex: none; max-height: 45%; overflow-y: auto; }
   .cmdRow { display: flex; gap: 8px; align-items: flex-start; background: var(--bg);
-            border: 1px solid var(--line); border-radius: 10px; padding: 8px 8px 8px 10px; }
+            border: 1px solid var(--line); border-radius: 0; padding: 8px 8px 8px 10px; }
   .cmdRow code { flex: 1; min-width: 0; font: 13px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
                  white-space: pre-wrap; word-break: break-all; -webkit-user-select: text; user-select: text; }
   .cmdRow button, #copyAll { flex: none; padding: 7px 12px; font-size: 14px; }
@@ -271,7 +455,7 @@
   #copyNone { color: var(--muted); font-size: 14px; }
   /* Plain text, so the phone's own long-press selection works here. */
   #copyText {
-    flex: 1; min-height: 6em; overflow: auto; margin: 0; padding: 10px; border-radius: 10px;
+    flex: 1; min-height: 6em; overflow: auto; margin: 0; padding: 10px; border-radius: 0;
     background: var(--bg); border: 1px solid var(--line);
     font: 12.5px/1.4 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
     white-space: pre-wrap; word-break: break-word;
@@ -281,17 +465,18 @@
   #sessDlgCmd {
     font: 12px/1.35 "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
     white-space: pre-wrap; word-break: break-word; max-height: 6em; overflow: auto;
-    background: var(--bg); padding: 8px; border-radius: 8px; margin-top: 8px;
+    background: var(--bg); padding: 8px; border-radius: 0; margin-top: 8px;
   }
 </style>
 </head>
 <body>
 
 <div id="topbar">
-  <button id="panelBtn" title="Hide the session panel" aria-label="Hide the session panel"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" d="M9.5 4.5v15"/></svg></button>
+  <button id="panelBtn" title="Hide the session panel" aria-label="Hide the session panel"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4.5" width="18" height="15" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" d="M9.5 4.5v15"/></svg></button>
   <button id="backBtn" hidden>‹</button>
   <span id="title">couchdeck</span>
   <button id="helpBtn" title="What each CLI is, and the slash commands worth knowing">CLIs</button>
+  <button id="hostShellBtn" title="Shell on this machine, in the home directory" aria-label="Shell on this machine"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2.5" y="4" width="19" height="16" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6.5 9l3.5 3-3.5 3M12.5 15.5h5"/></svg></button>
   <button id="refreshBtn" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.1A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
   <button id="newBtn" title="New session" aria-label="New session"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M12 4v16M4 12h16"/></svg></button>
   <button id="settingsBtn" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg></button>
@@ -304,9 +489,11 @@
       <input id="deckFilter" type="search" placeholder="Search sessions…" aria-label="Search sessions" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
       <button type="button" id="selBtn" title="Pick several sessions to kill at once">Select</button>
     </div>
+    <div class="line" id="kindBar" hidden></div>
     <div class="line" id="selBar" hidden>
       <span id="selCount">Tap sessions to pick them</span>
       <button type="button" id="selAll" title="Pick every session the search shows">All</button>
+      <button type="button" id="selShells" title="Pick every plain shell" hidden>Shells</button>
       <button type="button" id="selKill" disabled>Kill</button>
     </div>
   </div>
@@ -418,17 +605,33 @@
   </div>
 </div>
 
-<div id="term" hidden></div>
+<div id="term" hidden><div id="chat" hidden>
+  <div id="chatScroll">
+    <button type="button" id="chatEarlier" hidden>Show earlier messages</button>
+    <div id="chatLog" role="log" aria-live="polite"></div>
+    <div id="chatState" hidden></div>
+  </div>
+  <button type="button" id="chatLatest" hidden>Jump to latest</button>
+</div></div>
 <div id="status" hidden></div>
 
 <div id="composebar" hidden>
   <textarea id="compose" rows="1" placeholder="Type here · ⏎ sends" enterkeyhint="send"
             autocomplete="off" autocapitalize="sentences" spellcheck="true"></textarea>
+  <div id="chatTools" hidden>
+    <button type="button" id="toTermBtn" title="See and use the terminal behind this chat">Terminal</button>
+    <button type="button" id="chatStopBtn" hidden title="Stop what it is doing">Stop</button>
+    <button type="button" id="chatCopyAllBtn" title="Copy the whole conversation shown here, to paste somewhere else">Copy all</button>
+    <button type="button" id="chatCopyLastBtn" title="Copy the newest reply">Copy last</button>
+  </div>
+  <button type="button" id="attachBtn" title="Upload a file for this session" aria-label="Upload a file"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7"/></svg></button>
+  <input type="file" id="attachInput" multiple hidden>
   <button id="sendBtn" aria-label="Send">➤</button>
 </div>
 
 <div id="ctrlbar" hidden>
   <button id="hideKbBtn" title="Hide the keyboard" aria-label="Hide the keyboard"><svg class="kbHide" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 9l7 7 7-7"/></svg><svg class="kbShow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7"/></svg></button>
+  <button id="toChatBtn" hidden title="Read this session as a chat">Chat</button>
   <button id="kbBtn" title="Type straight into the terminal">⌨</button>
   <button id="ctrlBtn" data-key="ctrl">Ctrl</button>
   <button data-seq="\x03">^C</button>
@@ -471,12 +674,12 @@
   <strong id="sessDlgTitle"></strong>
   <div class="hint" id="sessDlgSub"></div>
   <pre id="sessDlgCmd" hidden></pre>
-  <div class="hint">Empty shell opens in this directory. A command waiting on permission is copied into the box, and runs when you send it.</div>
-  <div class="hint">Second opinion hands this session’s screen to another agent in the same directory.</div>
+  <div class="hint liveOnly">Empty shell opens in this directory. A command waiting on permission is copied into the box, and runs when you send it.</div>
+  <div class="hint liveOnly">Second opinion hands this session’s screen to another agent in the same directory.</div>
   <div class="row">
     <button id="killBtn">Kill session</button>
-    <button id="handoffBtn" class="secondary">Second opinion</button>
-    <button id="shellBtn" class="secondary">Empty shell</button>
+    <button id="handoffBtn" class="secondary liveOnly">Second opinion</button>
+    <button id="shellBtn" class="secondary liveOnly">Empty shell</button>
     <button id="sessCancel" class="secondary">Close</button>
   </div>
 </dialog>
@@ -551,6 +754,12 @@ const kbBtn = document.getElementById('kbBtn');
 // Raw mode = type into xterm.js directly (old behaviour); default is compose.
 let rawMode = localStorage.getItem('gd_raw') === '1';
 const drafts = {};  // unsent compose text, per session
+// Chat view (the code is further down): one record per attached session, see
+// chatOpen for what it holds.
+let chat = null;
+let fitDone = false;  // the terminal has taken this screen's size since attach
+const chatOn = () => document.body.classList.contains('chat-mode');
+const wantsChat = () => localStorage.getItem('gd_view') !== 'term';
 
 let term = null, fitAddon = null, ws = null, current = null;
 // Batch kill: while selecting, a card tap ticks it instead of opening it.
@@ -612,15 +821,18 @@ async function loadSessions() {
   let data;
   try { data = await (await api('/api/sessions')).json(); } catch { return; }
   const sessions = data.sessions || [];
+  deckKinds = data.kinds || [];
+  const kindIds = new Set(deckKinds.map(k => k.id));
   deckEmptyEl.hidden = sessions.length > 0;
   deckHeadEl.hidden = sessions.length === 0;
   const seen = new Set();
+  let order = 0;
   for (const s of sessions) {
     seen.add(s.name);
     let card = deckEl.querySelector('.card[data-name="' + CSS.escape(s.name) + '"]');
-    const busy = !s.attached && (Date.now() / 1000 - s.activity) < 60;
+    const busy = !s.saved && !s.attached && (Date.now() / 1000 - s.activity) < 60;
     const dir = (s.path || '').split('/').pop();
-    const bits = [s.command, dir, ago(s.activity)].filter(Boolean);
+    const bits = [s.saved ? 'saved · tap to resume' : '', s.command, dir, ago(s.activity)].filter(Boolean);
     const subText = bits.join(' · ');
     if (!card) {
       // session names come from tmux and can contain anything — build the node
@@ -674,10 +886,13 @@ async function loadSessions() {
       card.addEventListener('touchmove', () => clearTimeout(longPressTimer));
       deckEl.appendChild(card);
     }
-    card.className = 'card' + (s.attached ? ' attached' : '') + (busy ? ' busy' : '')
+    card.className = 'card' + (s.attached ? ' attached' : '') + (busy ? ' busy' : '') + (s.saved ? ' saved' : '')
       + (s.name === current ? ' current' : '') + (picked.has(s.name) ? ' picked' : '');
     card.querySelector('.pick').checked = picked.has(s.name);
     card.dataset.attached = s.attached ? '1' : '0';
+    card.dataset.saved = s.saved ? '1' : '';
+    card.dataset.kind = kindIds.has(s.kind) ? s.kind : 'shell';
+    card.dataset.order = String(order++);
     card.dataset.sub = subText;
     card.dataset.pending = s.pending || '';
     // Drop /home/<user>/ so "home" doesn't match every card.
@@ -717,7 +932,9 @@ async function loadSessions() {
       }
       if (selecting) { togglePick(s.name); return; }
       if (s.name === current) return;  // side panel: already open here
-      if (settings.newTab) { window.open(sessionUrl(s.name), '_blank'); return; }
+      // A saved session is brought back in this tab: a new tab would only
+      // find that there is nothing to attach to yet.
+      if (settings.newTab && !s.saved) { window.open(sessionUrl(s.name), '_blank'); return; }
       requestAttach(s.name, !!s.attached);
     };
     card.oncontextmenu = (e) => {
@@ -730,8 +947,97 @@ async function loadSessions() {
   }
   // A session that went away (killed elsewhere) can't stay picked.
   for (const name of [...picked]) if (!seen.has(name)) picked.delete(name);
+  arrangeDeck();
   filterDeck();
   renderPicks();
+}
+
+// --- groups: one per CLI ------------------------------------------------------
+// The server names the CLI behind each session and a colour for it. Cards are
+// kept under a header per CLI, in the order the server lists the CLIs; a tap
+// on a header folds its group, and the phone remembers which are folded.
+let deckKinds = [];
+// The CLI the deck is narrowed to ('' = all), remembered per browser.
+let kindFilter = localStorage.getItem('gd_kind') || '';
+const kindBar = document.getElementById('kindBar');
+function setKindFilter(id) {
+  kindFilter = kindFilter === id ? '' : id;
+  localStorage.setItem('gd_kind', kindFilter);
+  filterDeck();
+}
+function kindChip(id, label, color) {
+  let b = kindBar.querySelector('button[data-kind="' + CSS.escape(id) + '"]');
+  if (!b) {
+    b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.kind = id;
+    if (id) b.appendChild(el('span', 'sw'));
+    b.appendChild(el('span', 'label'));
+    b.appendChild(el('span', 'n'));
+    b.onclick = () => setKindFilter(id);
+  }
+  b.querySelector('.label').textContent = label;  // from the user's config: text only
+  if (color) b.style.setProperty('--kind', color); else b.style.removeProperty('--kind');
+  return b;
+}
+const collapsed = new Set();
+try { for (const k of JSON.parse(localStorage.getItem('gd_collapsed') || '[]')) collapsed.add(String(k)); } catch {}
+
+function groupHead(k) {
+  let h = deckEl.querySelector('.group[data-kind="' + CSS.escape(k.id) + '"]');
+  if (!h) {
+    h = document.createElement('button');
+    h.type = 'button';
+    h.className = 'group';
+    h.dataset.kind = k.id;
+    for (const cls of ['sw', 'label', 'count', 'chev']) {
+      const part = document.createElement('span');
+      part.className = cls;
+      h.appendChild(part);
+    }
+    h.addEventListener('click', () => {
+      // While selecting, a group title picks its whole group.
+      if (selecting) { pickGroup(k.id); return; }
+      if (!collapsed.delete(k.id)) collapsed.add(k.id);
+      localStorage.setItem('gd_collapsed', JSON.stringify([...collapsed]));
+      filterDeck();
+    });
+  }
+  // Launcher labels come from the user's own config: text only.
+  h.querySelector('.label').textContent = k.label;
+  if (k.color) h.style.setProperty('--kind', k.color); else h.style.removeProperty('--kind');
+  return h;
+}
+
+// Moves a node only when it is out of place, so a refresh that changes nothing
+// leaves the list (and the scroll position) alone.
+function arrangeDeck() {
+  const cards = [...deckEl.querySelectorAll('.card')]
+    .sort((a, b) => Number(a.dataset.order) - Number(b.dataset.order));
+  let prev = deckEmptyEl;  // headers and cards come after the fixed elements
+  const place = (node) => { if (prev.nextElementSibling !== node) prev.after(node); prev = node; };
+  const used = new Set();
+  for (const k of deckKinds) {
+    const mine = cards.filter(c => c.dataset.kind === k.id);
+    if (!mine.length) continue;
+    used.add(k.id);
+    place(groupHead(k));
+    for (const c of mine) {
+      if (k.color) c.style.setProperty('--kind', k.color); else c.style.removeProperty('--kind');
+      place(c);
+    }
+  }
+  // A server that names no groups: one plain list, as before.
+  for (const c of cards) if (!used.has(c.dataset.kind)) place(c);
+  for (const h of [...deckEl.querySelectorAll('.group')]) if (!used.has(h.dataset.kind)) h.remove();
+  // Chips in the same order as the groups, "All" first.
+  const chips = [kindChip('', 'All', null)];
+  for (const k of deckKinds) if (used.has(k.id)) chips.push(kindChip(k.id, k.label, k.color));
+  chips.forEach((c, i) => { if (kindBar.children[i] !== c) kindBar.insertBefore(c, kindBar.children[i] || null); });
+  while (kindBar.children.length > chips.length) kindBar.lastElementChild.remove();
+  kindBar.hidden = used.size < 2;
+  // The CLI it was narrowed to has no sessions left: show everything again.
+  if (kindFilter && !used.has(kindFilter)) kindFilter = '';
 }
 
 // Hides non-matching cards in place (cards are divs, so `hidden` works in
@@ -740,12 +1046,36 @@ async function loadSessions() {
 function filterDeck() {
   const terms = deckFilterEl.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   let shown = 0;
+  const counts = new Map();
   for (const card of deckEl.querySelectorAll('.card')) {
     const hay = card.dataset.search || '';
-    card.hidden = !terms.every(t => hay.includes(t));
-    if (!card.hidden) shown++;
+    const match = terms.every(t => hay.includes(t));
+    const kind = card.dataset.kind || '';
+    if (match) counts.set(kind, (counts.get(kind) || 0) + 1);
+    const wanted = !kindFilter || kind === kindFilter;
+    if (match && wanted) shown++;
+    // A folded group hides its cards, but never from a search, never when the
+    // deck is narrowed to that CLI, and never the session that is open.
+    const folded = !terms.length && !kindFilter && collapsed.has(kind) && !card.classList.contains('current');
+    card.hidden = !match || !wanted || folded;
   }
-  deckNoMatchEl.hidden = !terms.length || shown > 0 || deckHeadEl.hidden;
+  let total = 0;
+  for (const n of counts.values()) total += n;
+  for (const b of kindBar.children) {
+    b.classList.toggle('on', b.dataset.kind === kindFilter);
+    b.setAttribute('aria-pressed', b.dataset.kind === kindFilter ? 'true' : 'false');
+    b.querySelector('.n').textContent = String(b.dataset.kind ? counts.get(b.dataset.kind) || 0 : total);
+  }
+  for (const h of deckEl.querySelectorAll('.group')) {
+    const n = counts.get(h.dataset.kind) || 0;
+    const folded = !terms.length && !kindFilter && collapsed.has(h.dataset.kind);
+    h.hidden = n === 0 || (!!kindFilter && h.dataset.kind !== kindFilter);
+    h.querySelector('.count').textContent = String(n);
+    h.classList.toggle('folded', folded);
+    h.setAttribute('aria-expanded', folded ? 'false' : 'true');
+  }
+  deckNoMatchEl.hidden = (!terms.length && !kindFilter) || shown > 0 || deckHeadEl.hidden;
+  if (selecting) renderPicks();  // its All / None button is about what is shown
 }
 deckFilterEl.addEventListener('input', filterDeck);
 deckFilterEl.addEventListener('keydown', (e) => {
@@ -769,6 +1099,7 @@ const selBar = document.getElementById('selBar');
 const selAll = document.getElementById('selAll');
 const selKill = document.getElementById('selKill');
 const selCount = document.getElementById('selCount');
+const selShells = document.getElementById('selShells');
 function visibleCards() {
   return [...deckEl.querySelectorAll('.card')].filter(c => !c.hidden);
 }
@@ -779,11 +1110,24 @@ function renderPicks() {
     card.querySelector('.pick').checked = on;
   }
   const n = picked.size;
-  selCount.textContent = n ? n + ' picked' : 'Tap sessions to pick them';
+  selCount.textContent = n ? n + ' picked' : 'Tap sessions, or a group title for the whole group';
+  selShells.hidden = !deckEl.querySelector('.card[data-kind="shell"]');
   selKill.textContent = n ? 'Kill ' + n : 'Kill';
   selKill.disabled = n === 0;
   const vis = visibleCards();
   selAll.textContent = vis.length && vis.every(c => picked.has(c.dataset.name)) ? 'None' : 'All';
+}
+// Every card of one group that the search shows, folded or not. A second tap
+// when all are picked unpicks them.
+function pickGroup(kind) {
+  if (collapsed.delete(kind)) {
+    localStorage.setItem('gd_collapsed', JSON.stringify([...collapsed]));
+    filterDeck();
+  }
+  const mine = visibleCards().filter(c => c.dataset.kind === kind);
+  const all = mine.length && mine.every(c => picked.has(c.dataset.name));
+  for (const c of mine) { if (all) picked.delete(c.dataset.name); else picked.add(c.dataset.name); }
+  renderPicks();
 }
 function togglePick(name) {
   if (picked.has(name)) picked.delete(name); else picked.add(name);
@@ -804,6 +1148,7 @@ selAll.onclick = () => {
   for (const c of vis) { if (all) picked.delete(c.dataset.name); else picked.add(c.dataset.name); }
   renderPicks();
 };
+selShells.onclick = () => pickGroup('shell');
 selKill.onclick = async () => {
   const names = [...picked];
   if (!names.length) return;
@@ -876,7 +1221,7 @@ async function afterKillingCurrent(killed) {
     let free = new Set();
     try {
       const data = await (await api('/api/sessions')).json();
-      free = new Set((data.sessions || []).filter(x => !x.attached).map(x => x.name));
+      free = new Set((data.sessions || []).filter(x => !x.attached && !x.saved).map(x => x.name));
     } catch {}
     const cards = visibleCards();
     const i = cards.findIndex(c => c.dataset.name === current);
@@ -890,6 +1235,7 @@ async function afterKillingCurrent(killed) {
 
 function showDeck() {
   closing = true;
+  chatClose();
   clearTimeout(reconnectTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (term) { term.dispose(); term = null; fitAddon = null; }
@@ -1006,6 +1352,7 @@ async function requestAttach(name, alreadyAttached) {
   try {
     const data = await (await api('/api/sessions')).json();
     const s = (data.sessions || []).find(x => x.name === name);
+    if (s && s.saved) { restoreSession(name); return; }
     if (s) attached = !!s.attached;
   } catch {}
   if (attached) {
@@ -1016,8 +1363,32 @@ async function requestAttach(name, alreadyAttached) {
   attach(name);
 }
 
+// A session lost with the tmux server (a reboot): the server starts it again
+// in its directory, with the agent back on its old conversation when the
+// launcher can do that. When it cannot, the launch command comes back for the
+// compose box, like any pending command: sending it is the user's tap.
+let restoring = null;
+async function restoreSession(name) {
+  if (restoring) return;                // a second tap while the first is starting
+  restoring = name;
+  try {
+    const r = await api('/api/sessions/' + encodeURIComponent(name) + '/restore', { method: 'POST' });
+    if (!r.ok) {
+      let detail = 'could not resume';
+      try { detail = (await r.json()).detail || detail; } catch {}
+      alert(name + ': ' + detail);
+      loadSessions();
+      return;
+    }
+    const data = await r.json();
+    if (data.pending) drafts[name] = data.pending;
+    attach(name);
+  } finally { restoring = null; }
+}
+
 function attach(name) {
   closing = true;                       // tear down cleanly before re-arming
+  chatClose();
   clearTimeout(reconnectTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (term) { term.dispose(); term = null; }
@@ -1057,6 +1428,7 @@ function attach(name) {
   term.unicode.activeVersion = '11';
   term.open(termEl);
   fitRetry = 0;
+  fitDone = false;
   applyViewport();  // debounced fitTerminal — same path as keyboard resize
   // Extra passes: tablets often lay out #term a frame or two after open.
   setTimeout(fitTerminal, 0);
@@ -1069,6 +1441,7 @@ function attach(name) {
   });
 
   connect();
+  chatOpen(name);
 }
 
 function connect() {
@@ -1172,13 +1545,14 @@ function sendText(text, submit) {
 // --- compose bar ------------------------------------------------------------
 function applyInputMode() {
   kbBtn.classList.toggle('active', rawMode);
-  composeBar.hidden = !current || rawMode;
+  // The chat has no other place to type, whatever the terminal is set to.
+  composeBar.hidden = !current || (rawMode && !chatOn());
   autosize();
   applyViewport();
 }
 function focusInput() {
   if (!term) return;
-  if (rawMode) term.focus(); else composeEl.focus();
+  if (rawMode && !chatOn()) term.focus(); else composeEl.focus();
 }
 function autosize() {
   composeEl.style.height = 'auto';
@@ -1192,6 +1566,7 @@ function submitCompose() {
   if (current) drafts[current] = '';
   autosize();
   sendText(text, true);
+  chatSent(text);
 }
 
 let composing = false;   // an IME word is still underlined / uncommitted
@@ -1258,6 +1633,41 @@ composeEl.addEventListener('input', (e) => {
   autosize();
 });
 
+// --- upload ------------------------------------------------------------------
+// A file goes into `.uploads/` in the session's directory, and its path into
+// the box, for the person to say what to do with it. Nothing is sent to the
+// agent until they press send.
+const attachBtn = document.getElementById('attachBtn');
+const attachInput = document.getElementById('attachInput');
+attachBtn.addEventListener('mousedown', (e) => e.preventDefault());
+attachBtn.onclick = () => { if (current) attachInput.click(); };
+attachInput.onchange = async () => {
+  const files = [...attachInput.files];
+  attachInput.value = '';
+  const name = current;
+  if (!name || !files.length) return;
+  attachBtn.disabled = true;
+  const failed = [];
+  for (const [i, file] of files.entries()) {
+    setStatus(`Uploading ${file.name}${files.length > 1 ? ` (${i + 1} of ${files.length})` : ''}…`);
+    try {
+      const r = await api('/api/sessions/' + encodeURIComponent(name) + '/upload?filename=' + encodeURIComponent(file.name),
+                          { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { failed.push(`${file.name}: ${data.detail || r.status}`); continue; }
+      if (current !== name) { drafts[name] = ((drafts[name] || '').trimEnd() + ' ' + data.path).trimStart() + ' '; continue; }
+      composeEl.value = (composeEl.value.trimEnd() + ' ' + data.path).trimStart() + ' ';
+      drafts[name] = composeEl.value;
+      autosize();
+    } catch {
+      failed.push(`${file.name}: no connection`);
+    }
+  }
+  attachBtn.disabled = false;
+  setStatus(failed.length ? 'Upload failed. ' + failed.join('; ') : '');
+  if (!failed.length && current === name) composeEl.focus();
+};
+
 const sendBtn = document.getElementById('sendBtn');
 // mousedown default would move focus to the button and drop the keyboard.
 sendBtn.addEventListener('mousedown', (e) => e.preventDefault());
@@ -1303,7 +1713,10 @@ function fitTerminal() {
   // Size from #term's content box + xterm's cell metrics. Do NOT use FitAddon.fit()
   // as the source of truth: it reads getComputedStyle(parent).height, which on
   // Chrome (esp. with the soft keyboard) can be one row taller than clientHeight.
-  if (!term || termEl.hidden) return;
+  // Not while the chat covers it: with the key bar gone #term is a few rows
+  // taller, and every resize makes the agent redraw. It refits on the way back.
+  // One fit per attach goes through, so the terminal starts at this screen's size.
+  if (!term || termEl.hidden || (chatOn() && fitDone)) return;
   const core = term._core;
   let cell = core && core._renderService && core._renderService.dimensions.css.cell;
   if (!cell || !(cell.width > 0) || !(cell.height > 0)) {
@@ -1338,6 +1751,7 @@ function fitTerminal() {
     return;
   }
   fitRetry = 0;
+  fitDone = true;
   const cols = Math.max(2, Math.floor(availW / cell.width));
   const rows = Math.max(2, Math.floor(availH / cell.height));
   if (term.cols !== cols || term.rows !== rows) {
@@ -1373,6 +1787,551 @@ if (typeof ResizeObserver !== 'undefined') {
     if (!term || termEl.hidden) return;
     applyViewport();
   }).observe(termEl);
+}
+
+// --- chat view --------------------------------------------------------------
+// For a session whose agent keeps a conversation the server can read, the conversation is shown as a chat over the terminal. The
+// terminal stays attached: what is typed here goes through it, and Terminal
+// uncovers it for anything interactive (a permission question, a menu).
+// Everything from a transcript is untrusted text: it reaches the page through
+// createElement and textContent only, never as markup.
+const chatEl = document.getElementById('chat');
+const chatScroll = document.getElementById('chatScroll');
+const chatLog = document.getElementById('chatLog');
+const chatEarlier = document.getElementById('chatEarlier');
+const chatStateEl = document.getElementById('chatState');
+const chatLatest = document.getElementById('chatLatest');
+const chatTools = document.getElementById('chatTools');
+const chatStopBtn = document.getElementById('chatStopBtn');
+const toTermBtn = document.getElementById('toTermBtn');
+const toChatBtn = document.getElementById('toChatBtn');
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+// Markdown, as far as agents use it: headings, lists, tables, quotes, code,
+// bold, italic, strike, links. Unknown syntax stays as the text it is.
+const MD_SAFE_LINK = /^(https?:\/\/|mailto:)/i;
+const MD_INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\[([^\]\n]+)\]\(([^)\s]+)\)|\*\*(?=\S)([\s\S]*?\S)\*\*|\*(?=[^\s*])([^*\n]*?[^\s*])\*|~~(?=\S)([\s\S]*?\S)~~|(https?:\/\/[^\s<>]*[^\s<>.,;:!?'")\]])/g;
+function mdLink(text, url, parent) {
+  if (!MD_SAFE_LINK.test(url)) { parent.appendChild(document.createTextNode(text)); return; }
+  const a = el('a', '', text);
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  parent.appendChild(a);
+}
+function mdInline(text, parent) {
+  const re = new RegExp(MD_INLINE.source, 'g');
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+    if (m[1]) parent.appendChild(el('code', '', m[2]));
+    else if (m[3]) mdLink(m[3], m[4], parent);
+    else if (m[5] !== undefined) mdInline(m[5], parent.appendChild(el('strong')));
+    else if (m[6] !== undefined) mdInline(m[6], parent.appendChild(el('em')));
+    else if (m[7] !== undefined) mdInline(m[7], parent.appendChild(el('s')));
+    else mdLink(m[8], m[8], parent);
+    last = re.lastIndex;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+function mdLines(lines, parent) {
+  lines.forEach((l, i) => { if (i) parent.appendChild(el('br')); mdInline(l, parent); });
+}
+function mdCode(text, lang) {
+  const box = el('div', 'code');
+  const bar = el('div', 'codebar');
+  bar.appendChild(el('span', '', lang || 'code'));
+  const copy = el('button', '', 'Copy');
+  copy.type = 'button';
+  copy.onclick = async () => copiedFeedback(copy, await copyToClipboard(text));
+  bar.appendChild(copy);
+  box.appendChild(bar);
+  box.appendChild(el('pre')).appendChild(el('code', '', text));
+  return box;
+}
+const MD_FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/;
+const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+const MD_HEAD = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const MD_RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
+const MD_TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+function mdCells(line) {
+  let t = line.trim();
+  if (t.startsWith('|')) t = t.slice(1);
+  if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1);
+  const cells = [];
+  let cur = '', tick = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === '\\' && t[i + 1] === '|') { cur += '|'; i++; }
+    else if (c === '`') { tick = !tick; cur += c; }
+    else if (c === '|' && !tick) { cells.push(cur.trim()); cur = ''; }
+    else cur += c;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+function mdList(lines, i, root) {
+  const stack = [];  // open lists, outermost first: { indent, el, li }
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    const m = l.match(MD_ITEM);
+    if (m && !MD_RULE.test(l)) {
+      const indent = m[1].replace(/\t/g, '    ').length;
+      while (stack.length > 1 && indent < stack[stack.length - 1].indent) stack.pop();
+      let top = stack[stack.length - 1];
+      if (!top || indent > top.indent + 1) {
+        const ordered = /\d/.test(m[2]);
+        const list = el(ordered ? 'ol' : 'ul');
+        if (ordered) { const n = parseInt(m[2], 10); if (n !== 1) list.start = n; }
+        (top && top.li ? top.li : root).appendChild(list);
+        top = { indent, el: list, li: null };
+        stack.push(top);
+      }
+      top.li = top.el.appendChild(el('li'));
+      mdInline(m[3], top.li);
+      continue;
+    }
+    const top = stack[stack.length - 1];
+    if (!l.trim()) {
+      // A blank line ends the list unless more of it follows.
+      const n = lines[i + 1];
+      if (n !== undefined && (MD_ITEM.test(n) || /^\s{2,}\S/.test(n)) && !MD_FENCE.test(n)) continue;
+      break;
+    }
+    if (/^\s{2,}\S/.test(l) && top && top.li && !MD_FENCE.test(l)) {
+      top.li.appendChild(el('br'));
+      mdInline(l.trim(), top.li);
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+function renderMarkdown(src, root) {
+  const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+  const HEADS = ['h3', 'h4', 'h5', 'h5', 'h5', 'h5'];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) { i++; continue; }
+    if ((m = line.match(MD_FENCE))) {
+      const buf = [];
+      const close = m[1][0];
+      for (i++; i < lines.length; i++) {
+        const c = lines[i].match(MD_FENCE);
+        if (c && c[1][0] === close && !c[2]) break;
+        buf.push(lines[i]);
+      }
+      i++;
+      // A fence indented under a list item carries that indent on every line.
+      const pad = Math.min(...buf.filter(b => b.trim()).map(b => b.match(/^ */)[0].length), 99);
+      root.appendChild(mdCode(buf.map(b => b.slice(pad === 99 ? 0 : pad)).join('\n'), m[2]));
+      continue;
+    }
+    if ((m = line.match(MD_HEAD))) {
+      mdInline(m[2], root.appendChild(el(HEADS[m[1].length - 1])));
+      i++; continue;
+    }
+    if (MD_RULE.test(line)) { root.appendChild(el('hr')); i++; continue; }
+    if (line.includes('|') && i + 1 < lines.length && MD_TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+      const table = el('table');
+      const head = table.appendChild(el('thead')).appendChild(el('tr'));
+      for (const c of mdCells(line)) mdInline(c, head.appendChild(el('th')));
+      const body = table.appendChild(el('tbody'));
+      for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) {
+        const tr = body.appendChild(el('tr'));
+        for (const c of mdCells(lines[i])) mdInline(c, tr.appendChild(el('td')));
+      }
+      root.appendChild(el('div', 'tablewrap')).appendChild(table);
+      continue;
+    }
+    if (/^\s{0,3}>/.test(line)) {
+      const buf = [];
+      for (; i < lines.length && /^\s{0,3}>/.test(lines[i]); i++) buf.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+      renderMarkdown(buf.join('\n'), root.appendChild(el('blockquote')));
+      continue;
+    }
+    if (MD_ITEM.test(line)) { i = mdList(lines, i, root); continue; }
+    const para = [];
+    for (; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim() || MD_FENCE.test(l) || MD_HEAD.test(l) || MD_RULE.test(l) || /^\s{0,3}>/.test(l)) break;
+      if (para.length && (MD_ITEM.test(l) || (l.includes('|') && lines[i + 1] !== undefined && MD_TABLE_SEP.test(lines[i + 1])))) break;
+      para.push(l.trim());
+    }
+    mdLines(para, root.appendChild(el('p')));
+  }
+}
+
+// One tool call inside a run of them.
+function chatStep(ev) {
+  const step = el('details', 'step');
+  const sum = step.appendChild(el('summary'));
+  sum.appendChild(el('span', 'tw'));
+  const what = sum.appendChild(el('span', 'what'));
+  what.appendChild(el('b', '', ev.label));
+  if (ev.summary) what.appendChild(document.createTextNode(' · ' + ev.summary));
+  if (ev.detail) step.appendChild(el('pre', 'in', ev.detail));
+  step.dataset.label = ev.label;
+  step.dataset.summary = ev.summary || '';
+  return step;
+}
+function chatStepsHead(steps) {
+  const list = steps.querySelector('.steplist');
+  const n = list.children.length;
+  const lastStep = list.lastElementChild;
+  // A lone call needs no list of one: opening the block shows its detail.
+  steps.classList.toggle('single', n === 1);
+  list.firstElementChild.open = n === 1;
+  const what = steps.querySelector('summary .what');
+  what.textContent = '';
+  what.appendChild(el('b', '', n === 1 ? lastStep.dataset.label : n + ' steps'));
+  const tail = n === 1 ? lastStep.dataset.summary : lastStep.dataset.label + (lastStep.dataset.summary ? ' · ' + lastStep.dataset.summary : '');
+  if (tail) what.appendChild(document.createTextNode(' · ' + tail));
+}
+// The message as the agent wrote it (its markdown), not the rendered page.
+function chatCopy(text, mine) {
+  const b = el('button', mine ? 'mcopy mine' : 'mcopy', 'Copy');
+  b.type = 'button';
+  b.title = 'Copy this message';
+  b.onclick = async () => copiedFeedback(b, await copyToClipboard(text));
+  return b;
+}
+// Everything loaded in the chat as plain text, oldest first, for pasting into
+// another agent: who said what, the replies as their markdown, and one line
+// per tool call (what it did, not its output).
+function chatTranscript() {
+  const out = [];
+  for (const n of chatLog.querySelectorAll('.msg, .steps, .note')) {
+    if (n.classList.contains('msg')) {
+      const text = n._raw !== undefined ? n._raw : n.textContent;
+      if (text.trim()) out.push((n.classList.contains('user') ? 'User:\n' : 'Assistant:\n') + text.trim());
+    } else if (n.classList.contains('steps')) {
+      const lines = [...n.querySelectorAll('.steplist > *')].map(st =>
+        '- ' + (st.dataset.label || 'Step') + (st.dataset.summary ? ': ' + st.dataset.summary : ''));
+      if (lines.length) out.push('Steps:\n' + lines.join('\n'));
+    } else if (!n.classList.contains('empty') && n.textContent.trim()) {
+      out.push('(' + n.textContent.trim() + ')');
+    }
+  }
+  return out.join('\n\n');
+}
+// Adds events to `box` in order. Tool calls that follow each other share one
+// folded block; a result finds its call by id, wherever that was drawn.
+function chatAppend(events, box) {
+  for (const ev of events) {
+    if (ev.t === 'tool') {
+      let steps = box.lastElementChild;
+      if (!steps || !steps.classList.contains('steps')) {
+        steps = box.appendChild(el('details', 'steps'));
+        const sum = steps.appendChild(el('summary'));
+        sum.appendChild(el('span', 'tw'));
+        sum.appendChild(el('span', 'what'));
+        steps.appendChild(el('div', 'steplist'));
+      }
+      const step = steps.querySelector('.steplist').appendChild(chatStep(ev));
+      if (ev.id) chat.tools.set(ev.id, step);
+      chatStepsHead(steps);
+    } else if (ev.t === 'result') {
+      const step = chat.tools.get(ev.id);
+      if (!step) continue;  // its call is on a page not loaded
+      if (ev.error) step.classList.add('error');
+      if (ev.text && !step.querySelector('pre.out')) step.appendChild(el('pre', 'out', ev.text));
+    } else if (ev.t === 'user') {
+      chatEchoMatch(ev.text);
+      box.appendChild(el('div', 'msg user', ev.text))._raw = ev.text;
+      box.appendChild(chatCopy(ev.text, true));
+    } else if (ev.t === 'text') {
+      const node = box.appendChild(el('div', 'msg bot'));
+      node._raw = ev.text;
+      // A message that cannot be formatted is shown as it is, never dropped.
+      try { renderMarkdown(ev.text, node); } catch { node.textContent = ev.text; }
+      box.appendChild(chatCopy(ev.text, false));
+    } else if (ev.t === 'note') {
+      box.appendChild(el('div', 'note', ev.text));
+    }
+  }
+}
+
+// What was just typed shows at once, dimmed, until the transcript has it. An
+// agent in the middle of a turn queues it, so that can take a while.
+const chatNorm = (t) => t.replace(/\s+/g, ' ').trim();
+function chatSent(text) {
+  if (!chat || !chat.source || !chatOn() || !text.trim()) return;
+  for (const n of chatLog.querySelectorAll('.note.empty')) n.remove();
+  const node = chatLog.appendChild(el('div', 'msg user echo', text));
+  chat.echoes.push({ text: chatNorm(text), node, at: Date.now() });
+  chat.fastUntil = Date.now() + 8000;
+  chatToBottom();
+  chatSchedule(400);
+}
+function chatEchoMatch(text) {
+  if (!chat.echoes.length) return;
+  const want = chatNorm(text);
+  // The same words, or the same opening (an agent may store a long paste its
+  // own way). Failing that, a typed line that turned up while an echo has been
+  // waiting is taken to be that echo: better one bubble than the line twice.
+  let i = chat.echoes.findIndex(e => e.text === want);
+  if (i < 0) i = chat.echoes.findIndex(e => e.text.slice(0, 60) === want.slice(0, 60));
+  if (i < 0 && Date.now() - chat.echoes[0].at > 3000) i = 0;
+  if (i >= 0) { chat.echoes[i].node.remove(); chat.echoes.splice(i, 1); }
+}
+function chatEchoSweep() {
+  // Text the agent took as something else (an answer to a prompt, a slash
+  // command with no record) never comes back; do not leave it hanging.
+  const keep = [];
+  for (const e of chat.echoes) {
+    if (Date.now() - e.at > 120000) e.node.remove(); else keep.push(e);
+  }
+  chat.echoes = keep;
+  // Echoes stay last: they are newer than anything the transcript holds.
+  for (const e of chat.echoes) if (!e.node.isConnected) chatLog.appendChild(e.node);
+}
+
+const chatNearBottom = () => chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 80;
+function chatToBottom() {
+  chatScroll.scrollTop = chatScroll.scrollHeight;
+  chatLatest.hidden = true;
+}
+// Whether the newest message was in view, as of the last scroll: when the
+// keyboard opens, the box has already shrunk by the time anyone can ask.
+let chatPinned = true;
+chatScroll.addEventListener('scroll', () => {
+  chatPinned = chatNearBottom();
+  if (chatPinned) chatLatest.hidden = true;
+}, { passive: true });
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => { if (chatPinned && chatOn()) chatToBottom(); }).observe(chatScroll);
+}
+chatLatest.onclick = chatToBottom;
+
+function chatShowState() {
+  // Working: the screen says so, or the turn is open and lines keep coming.
+  // Once the screen has shown its "busy" sign in this session, its absence
+  // can be trusted; until then an open turn with fresh lines counts as well.
+  const fresh = Date.now() - chat.lastNew < 20000;
+  if (chat.busy) chat.busySeen = true;
+  const working = !chat.asking && (chat.busy || (!chat.busySeen && chat.turn === 'open' && fresh));
+  // A turn left open with nothing happening usually means a question that
+  // only the terminal shows. Only Claude's transcript marks the end of a turn.
+  const stalled = chat.source === 'claude' && chat.turn === 'open' && !working
+    && Date.now() - Math.max(chat.lastNew, chat.openedAt) > 15000;
+  // Stop sends Ctrl+C, and a Ctrl+C at an idle prompt is the first half of
+  // "quit": offer it only when the agent's own screen says a turn is running.
+  chatStopBtn.hidden = !(chat.busy && !chat.asking);
+  chatStateEl.textContent = '';
+  chatStateEl.className = '';
+  chatStateEl.hidden = !(working || chat.asking || stalled);
+  if (chatStateEl.hidden) return;
+  if (working) {
+    const dots = chatStateEl.appendChild(el('span', 'dots'));
+    for (let i = 0; i < 3; i++) dots.appendChild(el('i'));
+    chatStateEl.appendChild(el('span', '', 'Working…'));
+    return;
+  }
+  chatStateEl.className = 'ask';
+  chatStateEl.appendChild(el('span', '', chat.asking
+    ? 'It is waiting for your answer.'
+    : 'It has gone quiet. It may be waiting for an answer.'));
+  if (chat.pending) chatStateEl.appendChild(el('code', '', chat.pending));
+  const open = chatStateEl.appendChild(el('button', '', 'Answer in the terminal'));
+  open.type = 'button';
+  open.onclick = () => setChatMode(false, true);
+}
+
+function chatApply(data) {
+  const first = chat.offset === null || data.reset;
+  if (first) {
+    chatLog.textContent = '';
+    chat.tools.clear();
+    chat.echoes = [];
+    chat.start = data.start;
+  }
+  const stick = first || chatNearBottom();
+  chat.sid = data.sid;
+  chat.offset = data.offset;
+  chat.mark = data.mark || '';
+  if (data.turn) chat.turn = data.turn;
+  chat.busy = !!data.busy;
+  chat.asking = !!data.asking;
+  chat.pending = data.pending || null;
+  if (data.events.length) {
+    if (!first) chat.lastNew = Date.now();
+    for (const n of chatLog.querySelectorAll('.note.empty')) n.remove();
+    // Out of the way first, or a waiting line would cut a run of tool calls
+    // into a block per poll. The sweep puts it back at the end.
+    for (const e of chat.echoes) e.node.remove();
+    chatAppend(data.events, chatLog);
+  }
+  chatEchoSweep();
+  chatEarlier.hidden = !(chat.start > 0);
+  if (first && !chatLog.children.length) chatLog.appendChild(el('div', 'note empty', 'Nothing said yet. Type below to start.'));
+  chatShowState();
+  if (stick) chatToBottom();
+  else if (data.events.some(e => e.t === 'text' || e.t === 'user')) chatLatest.hidden = false;
+}
+
+// The server found no transcript: this session is terminal only.
+function chatUnavailable() {
+  if (!chat) return;
+  chat.source = null;
+  toChatBtn.hidden = true;
+  setChatMode(false, false);
+}
+
+async function chatPoll() {
+  const mine = chat;
+  if (!mine || mine.loading || document.hidden) return;
+  mine.loading = true;
+  try {
+    const q = mine.offset === null ? '' : '?' + new URLSearchParams({ after: mine.offset, sid: mine.sid, mark: mine.mark });
+    const r = await api('/api/sessions/' + encodeURIComponent(mine.name) + '/chat' + q);
+    if (chat !== mine) return;  // another session was opened meanwhile
+    if (r.status === 404) { mine.dead = true; chatUnavailable(); return; }  // the session ended
+    if (!r.ok) return;
+    const data = await r.json();
+    if (chat !== mine) return;
+    if (!data.source) {
+      // First answer: no chat for this session. Later: the agent has exited,
+      // unless it was caught rewriting its own files; ask once more.
+      if (!mine.source || ++mine.misses > 1) chatUnavailable();
+      return;
+    }
+    mine.misses = 0;
+    const appeared = !mine.source;
+    mine.source = data.source;
+    mine.stop = data.stop || 'ctrl-c';
+    chatApply(data);
+    toChatBtn.hidden = false;
+    // An agent that has just shown up (the session was opened, or it got past
+    // its trust screen, or it was started by hand in a shell) is shown the
+    // way this person reads agents. After that the view is theirs to change.
+    if (appeared) setChatMode(wantsChat(), false);
+  } catch {
+    // Offline for a moment: the next tick tries again.
+  } finally {
+    mine.loading = false;
+    if (chat === mine) { mine.answered = true; if (!mine.dead) chatSchedule(); }
+  }
+}
+function chatSchedule(ms) {
+  if (!chat) return;
+  clearTimeout(chat.timer);
+  // Quick while an answer is expected, easy on the battery otherwise; a
+  // session shown as a terminal still polls, slowly, so Chat opens up to date.
+  const pace = !chatOn() ? 6000 : (Date.now() < chat.fastUntil || chat.busy) ? 1000 : 2500;
+  chat.timer = setTimeout(chatPoll, ms === undefined ? pace : ms);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && chat) chatSchedule(0); });
+
+function chatOpen(name) {
+  chat = { name, source: null, sid: '', mark: '', start: 0, offset: null, turn: null, busy: false, asking: false,
+           pending: null, lastNew: 0, openedAt: Date.now(), fastUntil: 0, tools: new Map(), echoes: [],
+           timer: null, loading: false, answered: false, dead: false, busySeen: false, misses: 0 };
+  chatLog.textContent = '';
+  chatEarlier.hidden = true;
+  chatStateEl.hidden = true;
+  chatLatest.hidden = true;
+  toChatBtn.hidden = true;
+  // Until the server answers, show neither a half-drawn terminal nor an empty
+  // chat to someone who reads sessions as chats: a quiet "Opening".
+  if (wantsChat()) {
+    setChatMode(true, false);
+    chatLog.appendChild(el('div', 'note', 'Opening…'));
+  }
+  chatPoll();
+}
+function chatClose() {
+  if (chat) clearTimeout(chat.timer);
+  chat = null;
+  document.body.classList.remove('chat-mode');
+  chatEl.hidden = true;
+  chatTools.hidden = true;
+  toChatBtn.hidden = true;
+}
+// `remember`: the person chose it, so the next session opens the same way.
+function setChatMode(on, remember) {
+  if (remember) localStorage.setItem('gd_view', on ? 'chat' : 'term');
+  document.body.classList.toggle('chat-mode', on);
+  chatEl.hidden = !on;
+  chatTools.hidden = !on;
+  applyInputMode();   // the compose box, and a refit once the terminal is back
+  if (on) {
+    chatToBottom();
+    if (chat) chatSchedule(0);
+  } else if (term) {
+    term.scrollToBottom();
+  }
+}
+toTermBtn.onclick = () => setChatMode(false, true);
+toChatBtn.onclick = () => { setChatMode(true, true); composeEl.focus(); };
+// Keep the keyboard up: these sit next to the box being typed in.
+for (const b of [toTermBtn, chatStopBtn]) b.addEventListener('mousedown', (e) => e.preventDefault());
+chatStopBtn.onclick = () => {
+  if (!chat) return;
+  // Ctrl+C, not Esc: it stops a turn in Claude Code and in Grok alike, and
+  // Esc in a Claude Code set to vim keys only leaves insert mode, after which
+  // the next message typed here would be read as editor commands.
+  // The server names the key for the others: opencode and Antigravity
+  // stop on Esc (opencode on the second one) and quit or clear on Ctrl+C.
+  if (chat.stop === 'esc' || chat.stop === 'esc-esc') {
+    send('\x1b');
+    if (chat.stop === 'esc-esc') setTimeout(() => send('\x1b'), 250);
+  } else {
+    send('\x03');
+  }
+  chat.fastUntil = Date.now() + 8000;
+  chatSchedule(300);
+};
+
+chatEarlier.onclick = async () => {
+  const mine = chat;
+  if (!mine || !mine.source || !(mine.start > 0)) return;
+  chatEarlier.disabled = true;
+  try {
+    const q = '?' + new URLSearchParams({ before: mine.start, sid: mine.sid });
+    const data = await (await api('/api/sessions/' + encodeURIComponent(mine.name) + '/chat' + q)).json();
+    if (chat !== mine || !data.source || data.reset) return;
+    const box = document.createDocumentFragment();
+    const holder = el('div');
+    chatAppendOlder(data.events, holder);
+    while (holder.firstChild) box.appendChild(holder.firstChild);
+    const before = chatScroll.scrollHeight;
+    chatLog.insertBefore(box, chatLog.firstChild);
+    mine.start = data.start;
+    chatEarlier.hidden = !(mine.start > 0);
+    chatScroll.scrollTop += chatScroll.scrollHeight - before;  // stay on the same message
+  } catch {} finally {
+    chatEarlier.disabled = false;
+  }
+};
+// An older page is drawn on its own; a typed line there is history, not the
+// answer to something waiting, so it must not clear an echo.
+function chatAppendOlder(events, holder) {
+  const echoes = chat.echoes;
+  chat.echoes = [];
+  try { chatAppend(events, holder); } finally { chat.echoes = echoes; }
+}
+document.getElementById('chatCopyAllBtn').onclick = async (e) => {
+  const text = chatTranscript();
+  copiedFeedback(e.currentTarget, !!text && await copyToClipboard(text));
+};
+document.getElementById('chatCopyLastBtn').onclick = async (e) => {
+  const last = [...chatLog.querySelectorAll('.msg.bot')].pop();
+  const text = last ? (last._raw !== undefined ? last._raw : last.textContent).trim() : '';
+  copiedFeedback(e.currentTarget, !!text && await copyToClipboard(text));
+};
+// The terminal under the chat listens for swipes on #term and turns them into
+// scroll keys. Nothing touched in the chat may reach it.
+for (const type of ['touchstart', 'touchmove', 'touchend', 'contextmenu', 'wheel', 'mousedown', 'mouseup', 'click']) {
+  chatEl.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
 }
 
 // --- create dialog ----------------------------------------------------------
@@ -1428,7 +2387,8 @@ function renderModels() {
 }
 
 function suggestName() {
-  const proj = cProject.value || 'proj';
+  // A nested pick (`group/repo`) is named after the repo, not the group.
+  const proj = (cProject.value || 'proj').split('/').pop();
   const base = (proj + '-' + cLauncher.value).replace(/[^A-Za-z0-9_-]/g, '-');
   cName.placeholder = base;
 }
@@ -1524,8 +2484,15 @@ document.getElementById('createGo').onclick = async () => {
 const sessDlg = document.getElementById('sessDlg');
 const sessDlgCmd = document.getElementById('sessDlgCmd');
 let menuTarget = null;
+let menuSaved = false;
 function sessionMenu(name, sub, pending) {
   menuTarget = name;
+  // A saved session has no pane yet: nothing to open a shell beside or to
+  // hand to another agent, and "kill" means dropping it from the list.
+  const card = deckEl.querySelector('.card[data-name="' + CSS.escape(name) + '"]');
+  menuSaved = !!(card && card.dataset.saved);
+  for (const el of sessDlg.querySelectorAll('.liveOnly')) el.hidden = menuSaved;
+  document.getElementById('killBtn').textContent = menuSaved ? 'Forget session' : 'Kill session';
   document.getElementById('sessDlgTitle').textContent = name;
   document.getElementById('sessDlgSub').textContent = sub || '';
   // Pane text is untrusted, same as the card preview: textContent only.
@@ -1552,6 +2519,12 @@ async function openShell(source) {
 }
 document.getElementById('shellBtn').onclick = () => openShell(menuTarget);
 document.getElementById('shellKey').onclick = () => openShell(current);
+// A bare shell on the machine couchdeck runs on, at home: not tied to a session.
+document.getElementById('hostShellBtn').onclick = async () => {
+  const r = await api('/api/shell', { method: 'POST' });
+  if (!r.ok) { alert((await r.json()).detail); return; }
+  attach((await r.json()).name);
+};
 // --- second opinion ---------------------------------------------------------
 // Another agent in the same directory: one already open there, or a new one.
 // The server writes this session's screen to a file and returns a prompt that
@@ -1579,7 +2552,7 @@ async function openHandoff(source) {
   try { sessions = (await (await api('/api/sessions')).json()).sessions || []; } catch {}
   const src = sessions.find(s => s.name === source);
   const here = src && src.path
-    ? sessions.filter(s => s.name !== source && s.path === src.path) : [];
+    ? sessions.filter(s => s.name !== source && s.path === src.path && !s.saved) : [];
   const agents = launchers.filter(l => l.agent);
   hTarget.replaceChildren();
   handoffGroup('Open in this directory', here.map(s =>
@@ -1621,7 +2594,8 @@ document.getElementById('handoffGo').onclick = async () => {
 };
 
 document.getElementById('killBtn').onclick = async () => {
-  if (!confirm('Kill tmux session "' + menuTarget + '"?')) return;
+  if (!confirm(menuSaved ? 'Forget saved session "' + menuTarget + '"? The agent\'s own conversation history is not deleted.'
+                         : 'Kill tmux session "' + menuTarget + '"?')) return;
   await api('/api/sessions/' + encodeURIComponent(menuTarget), { method: 'DELETE' });
   sessDlg.close();
   if (current === menuTarget) afterKillingCurrent([menuTarget]); else loadSessions();

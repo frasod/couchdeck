@@ -11,6 +11,8 @@ if [[ "$bind" == "tailscale" ]]; then
   [[ -n "$bind" ]] || { echo "couchdeck: no Tailscale IPv4 address" >&2; exit 1; }
 fi
 py="${COUCHDECK_PYTHON:-$here/venv/bin/python}"
-if [[ -x "$py" ]]; then py="$(realpath "$py")"; else py=python3; fi
+# Absolute, because of the cd below, but not resolved: venv/bin/python is a
+# link to the system Python, and following it would leave the venv behind.
+if [[ -x "$py" ]]; then py="$(cd "$(dirname "$py")" && pwd)/$(basename "$py")"; else py=python3; fi
 cd "$here/server"
 exec "$py" -m uvicorn app:app --host "$bind" --port "${COUCHDECK_PORT:-3320}"

@@ -58,7 +58,7 @@ def test_light_is_the_default_theme():
     assert re.search(r"getItem\('gd_theme'\)\s*\|\|\s*'light'", INDEX), \
         "default theme is not light"
     root = re.search(r":root\s*\{(.*?)\}", INDEX, re.S).group(1)
-    assert "#faf9f5" in root, ":root must carry the light palette, not dark"
+    assert "#f1f2f3" in root, ":root must carry the light palette, not dark"
 
 
 def test_cli_guide_separates_claude_project_files_from_auto_memory():
@@ -305,6 +305,61 @@ def test_batch_kill_from_the_deck():
     assert "afterKillingCurrent(names)" in kill  # the open session was one of them
 
 
+def test_batch_kill_can_pick_a_whole_group():
+    """Shells pile up. In select mode a group title, or the Shells button,
+    picks the group; nothing is closed without the Kill confirm."""
+    assert 'id="selShells"' in INDEX and "selShells.onclick = () => pickGroup('shell');" in INDEX
+    head = INDEX[INDEX.index("function groupHead"):]
+    head = head[:head.index("\n}")]
+    assert head.index("if (selecting) { pickGroup(k.id); return; }") < head.index("collapsed.add(k.id)")
+    pick = INDEX[INDEX.index("function pickGroup"):]
+    pick = pick[:pick.index("\n}")]
+    assert "method: 'DELETE'" not in pick and "renderPicks()" in pick
+
+
+def test_chat_messages_have_a_copy_button():
+    """Each message and reply can be copied whole, as the text it was sent as."""
+    fn = INDEX[INDEX.index("function chatCopy"):]
+    fn = fn[:fn.index("\n}")]
+    assert "copyToClipboard(text)" in fn and "innerHTML" not in fn
+    app = INDEX[INDEX.index("function chatAppend(events, box)"):]
+    app = app[:app.index("\n}")]
+    assert "chatCopy(ev.text, true)" in app and "chatCopy(ev.text, false)" in app
+
+
+def test_chat_can_be_copied_whole():
+    """One tap copies the loaded conversation as text for another agent: the
+    raw messages, and tool calls as one line each without their output."""
+    assert 'id="chatCopyAllBtn"' in INDEX
+    fn = INDEX[INDEX.index("function chatTranscript"):]
+    fn = fn[:fn.index("\n}")]
+    assert "n._raw" in fn and "'User:\\n'" in fn and "'Assistant:\\n'" in fn
+    assert "pre.out" not in fn and "innerHTML" not in fn
+    assert "copyToClipboard(text)" in INDEX[INDEX.index("getElementById('chatCopyAllBtn').onclick"):][:300]
+
+
+def test_deck_can_be_narrowed_to_one_cli():
+    """A chip per CLI above the list; the choice is remembered, shows a
+    folded group, and lets go when that CLI has no sessions left."""
+    assert 'id="kindBar"' in INDEX and "localStorage.getItem('gd_kind')" in INDEX
+    flt = INDEX[INDEX.index("function filterDeck"):]
+    flt = flt[:flt.index("\n}")]
+    assert "card.hidden = !match || !wanted || folded;" in flt
+    assert "!kindFilter && collapsed.has(kind)" in flt
+    arr = INDEX[INDEX.index("function arrangeDeck"):]
+    arr = arr[:arr.index("\n}")]
+    assert "if (kindFilter && !used.has(kindFilter)) kindFilter = '';" in arr
+    chip = INDEX[INDEX.index("function kindChip"):]
+    chip = chip[:chip.index("\n}")]
+    assert "textContent = label" in chip and "innerHTML" not in chip
+
+
+def test_chat_copy_last_takes_the_newest_reply():
+    assert 'id="chatCopyLastBtn"' in INDEX
+    fn = INDEX[INDEX.index("getElementById('chatCopyLastBtn').onclick"):][:400]
+    assert "querySelectorAll('.msg.bot')].pop()" in fn and "last._raw" in fn and "copyToClipboard(text)" in fn
+
+
 def test_second_opinion_prompt_goes_to_the_compose_box_only():
     """The handoff prompt is for the user to read and send. The page must
     store it as a draft before attaching, keep what was already in that
@@ -339,3 +394,148 @@ def test_killing_the_open_session_keeps_the_side_panel():
     assert "!x.attached" in fn          # never kick another device to do it
     assert "!killed.includes(" in fn    # a batch kill can take the neighbours too
     assert "showDeck()" in fn and "attach(next.dataset.name)" in fn
+
+
+def test_saved_session_is_restored_before_any_attach():
+    """A saved session has no tmux session behind it yet. Every way in (card,
+    deep link, panel button) goes through requestAttach, which must restore."""
+    fn = INDEX[INDEX.index("async function requestAttach"):]
+    fn = fn[:fn.index("function attach(name)")]
+    assert "if (s && s.saved) { restoreSession(name); return; }" in fn
+    rs = INDEX[INDEX.index("async function restoreSession"):]
+    rs = rs[:rs.index("function attach(name)")]
+    assert "/restore" in rs and "method: 'POST'" in rs
+    # The launch command for an agent that cannot resume: text, into the
+    # compose box, before attach reads drafts. Never run, never HTML.
+    assert "drafts[name] = data.pending" in rs
+    assert rs.index("drafts[name]") < rs.index("attach(name)")
+    assert "innerHTML" not in rs
+
+
+def test_saved_card_does_not_open_a_new_tab_or_offer_live_actions():
+    assert "if (settings.newTab && !s.saved)" in INDEX
+    assert 'id="shellBtn" class="secondary liveOnly"' in INDEX
+    assert 'id="handoffBtn" class="secondary liveOnly"' in INDEX
+    assert "menuSaved ? 'Forget session' : 'Kill session'" in INDEX
+
+
+def test_cards_are_grouped_by_cli_with_text_only_headers():
+    """A header per CLI, cards moved under it, a colour stripe per card. The
+    label is the user's launcher label and the colour a value from the server:
+    text and a style property, never markup."""
+    head = INDEX[INDEX.index("function groupHead(k)"):]
+    head = head[:head.index("function arrangeDeck()")]
+    assert "h.querySelector('.label').textContent = k.label" in head
+    assert "style.setProperty('--kind', k.color)" in head
+    assert "innerHTML" not in head
+    arrange = INDEX[INDEX.index("function arrangeDeck()"):]
+    arrange = arrange[:arrange.index("\n}\n")]
+    assert "innerHTML" not in arrange
+    # Only out-of-place nodes move, or every 5 s poll would reshuffle the list.
+    assert "if (prev.nextElementSibling !== node) prev.after(node)" in arrange
+    load = INDEX[INDEX.index("async function loadSessions()"):INDEX.index("function groupHead(k)")]
+    assert "card.dataset.kind = kindIds.has(s.kind) ? s.kind : 'shell'" in load
+    assert load.index("arrangeDeck();") < load.index("filterDeck();")
+    assert ".card { border-left: 4px solid var(--kind, var(--line)); }" in INDEX
+
+
+def test_a_folded_group_never_hides_a_search_hit_or_the_open_session():
+    fn = INDEX[INDEX.index("function filterDeck()"):]
+    fn = fn[:fn.index("deckFilterEl.addEventListener")]
+    assert "!terms.length && !kindFilter && collapsed.has(kind) && !card.classList.contains('current')" in fn
+    assert "h.hidden = n === 0" in fn
+    assert "aria-expanded" in fn
+    assert "localStorage.setItem('gd_collapsed'" in INDEX
+
+
+# --- chat view -----------------------------------------------------------------
+
+def chat_js():
+    return INDEX[INDEX.index("// --- chat view ----"):INDEX.index("// --- create dialog ----")]
+
+
+def test_chat_draws_transcripts_as_text_never_as_markup():
+    """A transcript holds whatever an agent read: web pages, file contents,
+    tool output. Drawn as markup, any of it could script this origin, which
+    can attach a shell."""
+    js = chat_js()
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "eval(", "new Function"):
+        assert sink not in js, f"{sink} in the chat code"
+    assert "createElement" in js and "textContent" in js
+
+
+def test_chat_links_open_only_web_and_mail_addresses():
+    js = chat_js()
+    assert "const MD_SAFE_LINK = /^(https?:\\/\\/|mailto:)/i;" in js
+    link = js[js.index("function mdLink"):js.index("function mdInline")]
+    assert link.index("MD_SAFE_LINK.test(url)") < link.index("a.href = url")
+    assert "a.rel = 'noopener noreferrer'" in link and "a.target = '_blank'" in link
+    assert js.count(".href =") == 1, "one place sets a link target, and it is checked"
+
+
+def test_chat_leaves_the_terminal_attached_and_its_size_alone():
+    fit = INDEX[INDEX.index("function fitTerminal()"):INDEX.index("function pinToVisualViewport()")]
+    assert "(chatOn() && fitDone)) return;" in fit
+    assert "#chat {\n    position: absolute; inset: 0;" in INDEX
+    assert '<div id="term" hidden><div id="chat" hidden>' in INDEX
+    js = chat_js()
+    # Swipes on #term become scroll keys for tmux; the chat must swallow its own.
+    assert "for (const type of ['touchstart', 'touchmove', 'touchend'," in js
+    assert "chatEl.addEventListener(type, (e) => e.stopPropagation()" in js
+
+
+def test_chat_stop_sends_ctrl_c_and_only_while_a_turn_runs():
+    """Esc leaves insert mode in a Claude Code set to vim keys, and the next
+    message is then read as editor commands. And Ctrl+C at an idle prompt is
+    half of quitting, so Stop shows only on the screen's own busy sign."""
+    js = chat_js()
+    stop = js[js.index("chatStopBtn.onclick"):]
+    stop = stop[:stop.index("};")]
+    assert "send('\\x03')" in stop
+    # Esc goes only to the agents the server names it for (opencode,
+    # Antigravity); anything else, Claude Code included, gets Ctrl+C.
+    esc = stop[:stop.index("} else {")]
+    assert "chat.stop === 'esc'" in esc and "send('\\x1b')" in esc and "\\x03" not in esc
+    assert "mine.stop = data.stop || 'ctrl-c';" in js
+    assert "chatStopBtn.hidden = !(chat.busy && !chat.asking);" in js
+
+
+def test_chat_keeps_a_box_to_type_in_and_falls_back_to_the_terminal():
+    assert "composeBar.hidden = !current || (rawMode && !chatOn());" in INDEX
+    js = chat_js()
+    assert "function chatUnavailable()" in js and "setChatMode(false, false);" in js
+    # The view follows the person's last choice, kept across sessions.
+    assert "localStorage.setItem('gd_view', on ? 'chat' : 'term')" in js
+    assert "toTermBtn.onclick = () => setChatMode(false, true);" in js
+    for fn in ("function attach(name) {", "function showDeck() {"):
+        body = INDEX[INDEX.index(fn):INDEX.index(fn) + 400]
+        assert "chatClose();" in body, f"{fn} must drop the previous session's chat"
+
+
+def test_chat_polls_only_while_the_page_is_visible():
+    js = chat_js()
+    poll = js[js.index("async function chatPoll()"):js.index("function chatSchedule")]
+    assert "document.hidden" in poll
+    assert "if (chat !== mine) return;" in poll, "an answer for a session since left is dropped"
+
+
+def test_terminal_under_the_chat_cannot_cover_the_compose_box():
+    """The terminal is not refitted under the chat, so with the soft keyboard
+    up it is taller than #term. It spilled over the compose box, unreadable,
+    and took the taps meant for the buttons there."""
+    assert ".chat-mode #term { overflow: hidden; }" in INDEX
+    assert ".chat-mode #term .xterm { visibility: hidden; }" in INDEX
+
+
+def test_chat_stays_on_the_newest_message_when_the_keyboard_opens():
+    js = chat_js()
+    assert "if (chatPinned && chatOn()) chatToBottom(); }).observe(chatScroll);" in js
+
+
+def test_manifest_uses_the_page_background():
+    import json
+    from pathlib import Path
+    static = Path(__file__).parent.parent / "server" / "static"
+    m = json.loads((static / "manifest.json").read_text())
+    page = (static / "index.html").read_text()
+    assert f"--bg: {m['background_color']};" in page and m["theme_color"] == m["background_color"]

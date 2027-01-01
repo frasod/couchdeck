@@ -22,13 +22,15 @@ import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import termios
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote as urlquote, urlparse
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -251,7 +253,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _restore_orphaned_status()
+    saver = asyncio.create_task(_snapshot_loop())
     yield
+    saver.cancel()
     _shutdown_restore_status()
 
 
@@ -476,14 +480,10 @@ def _commandish(text: str) -> bool:
     return any(op in s for op in ("|", "&&", "||", ";", ">", "<", "`", "$(", " -", " --"))
 
 
-def blocked_command(screen: str) -> str | None:
-    """The shell command a permission question is asking about, if there is one.
-
-    Returned only when the pane is actually waiting on a Yes/No choice, so a
-    normal transcript or a shell prompt is left alone. The caller copies it
-    into a new shell for the user to run; nothing here executes it.
-    """
-    lines = [l.rstrip() for l in screen.splitlines()]
+def _question_lines(screen: str) -> list[str]:
+    """The lines of a pane where a question to the user would be: the box at
+    the bottom, or the last dozen lines, without borders and decoration."""
+    lines = _drawn_lines(screen)
     span = _box_span(lines)
     if span is None:
         region = lines[-12:]
@@ -495,6 +495,58 @@ def blocked_command(screen: str) -> str | None:
         s = _clean_pane_line(line)
         if s and not all(c in _CHROME for c in s):
             cleaned.append(s)
+    return cleaned
+
+
+def _drawn_lines(screen: str) -> list[str]:
+    """The pane's lines down to the last one with anything on it. A pane
+    taller than what is drawn in it ends in blank rows, and "the bottom of
+    the screen" must not mean those."""
+    lines = [l.rstrip() for l in screen.splitlines()]
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines
+
+
+# What an agent's TUI shows only while it is working on a turn.
+# "esc to interrupt", or a spinner line with a running clock: "Pondering… (2m 5s ·".
+# Not "esc to cancel": that is the footer of a dialog, the opposite of busy.
+# Grok's key line reads "Ctrl+c:cancel" during a turn and "Ctrl+x:shortcuts" after.
+_BUSY_HINT = re.compile(r"\besc(?:ape)?(?:\s+again)?(?:\s+to)?\s+(?:interrupt|stop)\b"
+                        r"|…\s*\((?:\d+[hms]\s?)+[·)]|\bctrl\+c:\s*cancel\b", re.I)
+# The footer of a dialog that waits for a key, and a short Yes/No line in one.
+_DIALOG_HINT = re.compile(r"\benter\s+(?:to\s+)?(?:confirm|select|continue)\b|\besc(?:ape)?\s+to\s+cancel\b", re.I)
+# Antigravity's footer reads "esc to cancel" for the whole of a turn, so for
+# it that line means busy, and a dialog is told by its "enter confirm".
+_AGY_BUSY = re.compile(r"\besc\s+to\s+cancel\b", re.I)
+_AGY_DIALOG = re.compile(r"\benter\s+(?:to\s+)?(?:confirm|select|continue)\b", re.I)
+# The key that stops a turn. Claude Code may run with vim keys, where Esc only
+# leaves insert mode; opencode and Antigravity quit or clear on Ctrl+C, and
+# opencode wants its Esc twice.
+_STOP_KEYS = {"opencode": "esc-esc", "agy": "esc"}
+_YESNO_LINE = re.compile(r"^(?:yes|no)\b.{0,36}$", re.I)
+
+
+def pane_state(screen: str, source: str | None = None) -> dict:
+    """What the chat view cannot read from a transcript: whether the agent is
+    busy right now, and whether it has stopped on a question that only the
+    terminal can answer (a permission, a trust screen, a menu)."""
+    tail = "\n".join(_drawn_lines(screen)[-15:])
+    lines = _question_lines(screen)
+    dialog, busy = (_AGY_DIALOG, _AGY_BUSY) if source == "agy" else (_DIALOG_HINT, _BUSY_HINT)
+    asking = (_is_permission(lines) or bool(dialog.search(tail))
+              or sum(bool(_YESNO_LINE.match(l)) for l in lines) >= 2)
+    return {"busy": not asking and bool(busy.search(tail)), "asking": asking}
+
+
+def blocked_command(screen: str) -> str | None:
+    """The shell command a permission question is asking about, if there is one.
+
+    Returned only when the pane is actually waiting on a Yes/No choice, so a
+    normal transcript or a shell prompt is left alone. The caller copies it
+    into a new shell for the user to run; nothing here executes it.
+    """
+    cleaned = _question_lines(screen)
     if not _is_permission(cleaned):
         return None
     found: list[str] = []
@@ -754,6 +806,9 @@ async def list_sessions():
         "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_activity}",
     )
     panes = _active_panes()
+    ls = launchers()
+    with _state_lock:
+        state = _read_sessions_state()
     sessions = []
     if r.returncode == 0:
         for line in r.stdout.splitlines():
@@ -772,19 +827,61 @@ async def list_sessions():
                 "path": pane.get("path", ""),
                 "preview": preview_lines(screen),
                 "pending": blocked_command(screen),
+                "kind": _session_kind(state["live"].get(name), pane.get("command", ""), ls),
             })
-    return {"sessions": sessions}
+    # Sessions that went down with an earlier tmux server, after the live ones.
+    live = {s["name"] for s in sessions}
+    for name, e in state["saved"].items():
+        if name in live:
+            continue
+        sessions.append({
+            "name": name,
+            "created": e.get("created", 0),
+            "attached": False,
+            "activity": e.get("activity", 0),
+            "command": e.get("command", ""),
+            "path": e.get("path", ""),
+            "preview": e.get("preview", []),
+            "pending": None,
+            "saved": True,
+            "kind": _session_kind(e, e.get("command", ""), ls),
+        })
+    return {"sessions": sessions, "kinds": session_kinds(ls)}
+
+
+def _is_repo(path: Path) -> bool:
+    return (path / ".git").exists()
+
+
+def _nested_repos(parent: Path) -> list[str]:
+    """Git repos directly inside `parent`, as `parent/child`. Symlinks are
+    left out: one that leaves the projects root could not be opened anyway."""
+    try:
+        kids = [c for c in parent.iterdir()
+                if c.is_dir() and not c.is_symlink()
+                and not c.name.startswith(".") and _is_repo(c)]
+    except OSError:
+        return []
+    kids.sort(key=lambda c: (c.name.casefold(), c.name))
+    return [f"{parent.name}/{c.name}" for c in kids]
 
 
 @app.get("/api/projects")
 async def list_projects():
     # Case-insensitive: a plain sort puts every capitalised name (Zebra)
     # ahead of all lowercase ones, where nobody scrolling alphabetically looks.
-    dirs = sorted(
-        (p.name for p in PROJECTS_ROOT.iterdir()
+    tops = sorted(
+        (p for p in PROJECTS_ROOT.iterdir()
          if p.is_dir() and not p.name.startswith(".")),
-        key=lambda n: (n.casefold(), n),
+        key=lambda p: (p.name.casefold(), p.name),
     ) if PROJECTS_ROOT.is_dir() else []
+    # A folder that is not a repo but holds repos (one per sub-project) is
+    # followed by them, so a launcher that needs a git repo has one to pick.
+    dirs = []
+    for p in tops:
+        dirs.append(p.name)
+        if not _is_repo(p):
+            dirs.extend(_nested_repos(p))
     return {"projects": dirs}
 
 
@@ -797,15 +894,46 @@ async def list_projects():
 # the whole list. An entry may carry a "note", shown under "Your launchers" in
 # the CLI guide (e.g. which account a wrapper script logs in as). That file is trusted like a shell rc file: its templates are
 # typed into a shell. The first entry is preselected in the create dialog.
+#
+# "resume" and "continue" are what a saved session is brought back with after
+# the tmux server was lost (see "saved sessions"): "resume" names the agent's
+# own conversation id as {session}, "continue" picks up the latest one in the
+# directory. A launcher with neither comes back as a shell, with its template
+# waiting in the compose box.
 LAUNCHERS = [
     # Remote Control so the phone-started TUI also shows up on claude.ai / the Claude app.
-    {"id": "claude", "label": "Claude Code", "template": "claude --remote-control {name}"},
-    {"id": "grok", "label": "Grok", "template": "grok"},
-    {"id": "opencode", "label": "opencode", "template": "opencode", "models": "opencode"},
-    {"id": "codex", "label": "Codex", "template": "codex"},
-    {"id": "agy", "label": "Antigravity", "template": "agy"},
+    {"id": "claude", "label": "Claude Code", "template": "claude --remote-control {name}",
+     "resume": "claude --remote-control {name} --resume {session}",
+     "continue": "claude --remote-control {name} --continue"},
+    {"id": "grok", "label": "Grok", "template": "grok", "continue": "grok --continue"},
+    {"id": "opencode", "label": "opencode", "template": "opencode", "models": "opencode",
+     "continue": "opencode --continue"},
+    {"id": "codex", "label": "Codex", "template": "codex", "continue": "codex resume --last"},
+    {"id": "agy", "label": "Antigravity", "template": "agy", "continue": "agy --continue"},
     {"id": "shell", "label": "Shell only", "template": ""},
 ]
+
+
+# The deck groups its cards by the launcher behind each session and gives every
+# group a colour. A launcher may name its own (`"color": "#rrggbb"`); the rest
+# take these in the order the launchers are listed. Mid tones, so one value
+# reads on the light and the dark theme alike.
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+KIND_PALETTE = ["#c8553d", "#4a86d4", "#9373d9", "#2a9d8f",
+                "#c99a2e", "#a0714f", "#5aa469", "#8fae2b"]
+
+
+def session_kinds(ls: list[dict]) -> list[dict]:
+    """The groups the deck shows, in order: one per launcher that starts a
+    program, then every session that runs none."""
+    out = []
+    for l in ls:
+        if not l["template"]:
+            continue
+        out.append({"id": l["id"], "label": l["label"],
+                    "color": l.get("color") or KIND_PALETTE[len(out) % len(KIND_PALETTE)]})
+    out.append({"id": "shell", "label": "Shell", "color": None})
+    return out
 
 
 def _launchers_path() -> Path:
@@ -835,6 +963,15 @@ def launchers() -> list[dict]:
                 if not isinstance(l["note"], str):
                     raise TypeError("note must be a string")
                 entry["note"] = l["note"]
+            for key in ("resume", "continue"):
+                if key in l:
+                    if not isinstance(l[key], str):
+                        raise TypeError(f"{key} must be a string")
+                    entry[key] = l[key]
+            if "color" in l:
+                if not isinstance(l["color"], str) or not _HEX_COLOR.match(l["color"]):
+                    raise ValueError(f"color must look like #rrggbb, not {l['color']!r}")
+                entry["color"] = l["color"]
             out.append(entry)
         if not out:
             raise ValueError("empty launcher list")
@@ -971,6 +1108,12 @@ async def create_session(req: CreateSessionRequest):
         )
     if tmux("has-session", "-t", f"={name}").returncode == 0:
         raise HTTPException(status_code=409, detail="session already exists")
+    with _state_lock:
+        if name in _read_sessions_state()["saved"]:
+            raise HTTPException(
+                status_code=409,
+                detail="a saved session has this name; resume it or forget it first",
+            )
 
     cwd = PROJECTS_ROOT
     if req.project:
@@ -997,6 +1140,7 @@ async def create_session(req: CreateSessionRequest):
         command = None
 
     _start_session(name, cwd, command)
+    _record_launch(name, cwd, req.launcher if command else None)
     return {"ok": True, "name": name}
 
 
@@ -1102,6 +1246,91 @@ async def open_shell(name: str):
     if r.returncode != 0:
         raise HTTPException(status_code=500, detail=r.stderr.strip() or "could not open a shell")
     return {"ok": True, "name": shell_name, "pending": blocked_command(_screen(name))}
+
+
+# --- uploads -----------------------------------------------------------------
+# A file from the phone or the desk (a screenshot, a PDF) for the agent to look
+# at. It is saved inside the session's own directory, because that is the one
+# place every agent may read, a sandboxed one included; in a folder that keeps
+# itself out of git. The page then puts the path in the box being typed in.
+UPLOAD_MAX = 50 * 1024 * 1024
+UPLOAD_DIR = ".uploads"
+
+
+@app.post("/api/sessions/{name}/upload")
+async def upload_file(name: str, request: Request, filename: str = ""):
+    """Save the request body as a file in `<session directory>/.uploads/`.
+
+    The body is the file itself (no form encoding); `filename` is only a hint
+    for the name, and nothing of it but letters, digits, dots and dashes is kept.
+    """
+    if not VALID_NAME.match(name):
+        raise HTTPException(status_code=400, detail="invalid session name")
+    if tmux("has-session", "-t", f"={name}").returncode != 0:
+        raise HTTPException(status_code=404, detail="no such session")
+    cwd = _session_cwd(name)
+    if cwd is None or not _cwd_allowed(cwd):
+        raise HTTPException(status_code=400, detail="session directory is not available")
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > UPLOAD_MAX:
+        raise HTTPException(status_code=413, detail=f"too large (limit {UPLOAD_MAX // 1024 // 1024} MB)")
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", filename.replace("\\", "/").rsplit("/", 1)[-1]).strip(".-")[-80:] or "file"
+    folder = cwd.resolve() / UPLOAD_DIR
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise HTTPException(status_code=400, detail=f"{UPLOAD_DIR} in this directory is not a folder")
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        ignore = folder / ".gitignore"
+        if not ignore.exists():
+            ignore.write_text("*\n")
+        target, fh = None, None
+        for i in range(50):
+            stamp = time.strftime("%Y%m%d-%H%M%S") + (f"-{i}" if i else "")
+            try:
+                fh = open(folder / f"{stamp}-{safe}", "xb")   # never over an existing file
+                target = folder / f"{stamp}-{safe}"
+                break
+            except FileExistsError:
+                continue
+        if fh is None:
+            raise HTTPException(status_code=409, detail="could not name the file")
+        size = 0
+        try:
+            with fh:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > UPLOAD_MAX:
+                        break
+                    fh.write(chunk)
+        except BaseException:   # a cancelled request is not an Exception
+            target.unlink(missing_ok=True)   # half a file helps nobody
+            raise
+        if size > UPLOAD_MAX or size == 0:
+            target.unlink(missing_ok=True)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="empty file")
+            raise HTTPException(status_code=413, detail=f"too large (limit {UPLOAD_MAX // 1024 // 1024} MB)")
+        os.chmod(target, 0o600)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"could not save: {e.strerror or e}")
+    return {"ok": True, "path": str(target), "name": target.name, "size": size}
+
+
+@app.post("/api/shell")
+async def open_home_shell():
+    """A bare shell in the home directory of the machine couchdeck runs on,
+    named after its host (`<host>-sh`, `<host>-sh2`…). Nothing is typed into it."""
+    name = _fresh_shell_name(socket.gethostname().split(".")[0] or "host")
+    r = tmux_new_session(
+        "-d", "-e", "COUCHDECK_SESSION=1",
+        "-s", name, "-c", str(Path.home().resolve()),
+    )
+    if r.returncode != 0:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or "could not open a shell")
+    return {"ok": True, "name": name}
 
 
 # --- second opinion ----------------------------------------------------------
@@ -1231,10 +1460,1330 @@ async def handoff(name: str, req: HandoffRequest):
 
 @app.delete("/api/sessions/{name}")
 async def kill_session(name: str):
+    """Kill a live session, or forget a saved one. Either way it is gone from
+    the saved list too: a session killed here does not come back after a reboot."""
     r = tmux("kill-session", "-t", f"={name}")
-    if r.returncode != 0:
+    with _state_lock:
+        state = _read_sessions_state()
+        was_saved = state["saved"].pop(name, None) is not None
+        if was_saved or state["live"].pop(name, None) is not None:
+            _write_sessions_state(state)
+    if r.returncode != 0 and not was_saved:
         raise HTTPException(status_code=404, detail=r.stderr.strip())
     return {"ok": True}
+
+
+# --- chat view ---------------------------------------------------------------
+# Each agent CLI keeps the conversation of a running session on disk: a file
+# with one JSON record per line (Claude Code, Antigravity, Codex) or a small
+# database (Grok, Cursor, opencode). The deck reads that and hands the page plain events (what the user said, what the
+# agent said, which tools it used) to draw as a chat. The terminal stays the
+# source of truth and the place to answer anything interactive; these files
+# are not documented interfaces, so every read is best effort and a session
+# whose file cannot be found simply has no chat view.
+#
+# An event is one of:
+#   {"t": "user", "text"}                          a prompt the person typed
+#   {"t": "text", "text"}                          the agent's reply (markdown)
+#   {"t": "tool", "id", "label", "summary", "detail"}   one tool call
+#   {"t": "result", "id", "text", "error"}         what that call returned
+#   {"t": "note", "text"}                          a line of status
+CHAT_WINDOW = 3 * 1024 * 1024       # bytes read from the end of the file at first
+CHAT_MAX_WINDOW = 48 * 1024 * 1024  # how far back a first read may grow
+CHAT_MIN_EVENTS = 40                # grow the window until this many are found
+CHAT_TEXT_CAP = 40_000              # characters of one message
+CHAT_DETAIL_CAP = 2_000             # characters of one tool call's input
+CHAT_RESULT_CAP = 3_000             # characters of one tool call's output
+
+_TOOL_LABELS = {
+    "bash": "Ran a command", "shell": "Ran a command", "bashoutput": "Read command output",
+    "read": "Read", "edit": "Edited", "multiedit": "Edited", "write": "Wrote",
+    "strreplace": "Edited", "notebookedit": "Edited", "delete": "Deleted",
+    "grep": "Searched", "glob": "Searched for files", "ls": "Listed",
+    "websearch": "Searched the web", "webfetch": "Fetched a page",
+    "agent": "Asked a sub-agent", "task": "Asked a sub-agent",
+    "todowrite": "Updated the to-do list", "skill": "Used a skill",
+    "askuserquestion": "Asked a question", "question": "Asked a question",
+    "ask_question": "Asked a question", "list": "Listed", "patch": "Edited",
+    "apply_patch": "Edited", "todoread": "Read the to-do list",
+    "update_plan": "Updated the plan", "update_steps": "Updated the plan",
+    "manage_task": "Managed a task", "codesearch": "Searched",
+    "run_command": "Ran a command", "shell_command": "Ran a command",
+    "exec_command": "Ran a command", "local_shell": "Ran a command",
+    "read_file": "Read", "write_file": "Wrote", "edit_file": "Edited",
+    "search_web": "Searched the web", "web_search": "Searched the web",
+    "view_image": "Looked at an image",
+}
+# Where a tool call's one-line summary comes from, first match wins.
+_TOOL_SUMMARY_KEYS = ("description", "command", "file_path", "filePath", "path", "target_file",
+                      "AbsolutePath", "TargetFile", "notebook_path", "pattern", "glob_pattern",
+                      "query", "url", "skill", "prompt", "name", "toolSummary", "title")
+_SYS_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>\s*", re.S)
+_TAG = lambda name: re.compile(rf"<{name}>(.*?)</{name}>", re.S)  # noqa: E731
+_CMD_NAME, _CMD_ARGS, _BASH_INPUT = _TAG("command-name"), _TAG("command-args"), _TAG("bash-input")
+_GROK_QUERY = _TAG("user_query")
+# Records Claude Code writes as the "user" that no person typed.
+_MACHINE_TEXT = ("<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
+                 "<task-notification>", "<bash-stdout>", "<bash-stderr>", "<user-prompt-submit-hook>")
+
+
+def _cap(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n… ({len(text) - limit:,} more characters)"
+
+
+def _tool_event(block: dict) -> dict:
+    name = str(block.get("name") or "tool")
+    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+    summary = ""
+    for key in _TOOL_SUMMARY_KEYS:
+        v = inp.get(key)
+        if isinstance(v, str) and v.strip():
+            summary = v.strip().splitlines()[0]
+            break
+    questions = inp.get("questions")
+    if not summary and isinstance(questions, list) and questions and isinstance(questions[0], dict):
+        summary = str(questions[0].get("question") or "").strip()
+    command = inp.get("command")
+    if isinstance(command, str) and command.strip():
+        detail = command
+    else:
+        try:
+            detail = json.dumps(inp, indent=2, ensure_ascii=False) if inp else ""
+        except (TypeError, ValueError):
+            detail = ""
+    return {"t": "tool", "id": str(block.get("id") or ""),
+            "label": _TOOL_LABELS.get(name.lower(), name),
+            "summary": _cap(summary, 200), "detail": _cap(detail, CHAT_DETAIL_CAP)}
+
+
+def _blocks(message) -> list[dict]:
+    """A message's content as blocks, whether it was stored as text or a list."""
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _result_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") if b.get("type") == "text" else f"[{b.get('type', 'data')}]"
+                         for b in content if isinstance(b, dict))
+    return ""
+
+
+def _claude_user_text(text: str) -> str:
+    """What the person typed, out of what Claude Code stored; "" for the
+    records it writes on its own behalf."""
+    text = _SYS_REMINDER.sub("", text).strip()
+    m = _CMD_NAME.search(text)
+    if m:
+        args = _CMD_ARGS.search(text)
+        return (m.group(1).strip() + " " + (args.group(1).strip() if args else "")).strip()
+    m = _BASH_INPUT.search(text)
+    if m:
+        return "! " + m.group(1).strip()
+    return "" if text.startswith(_MACHINE_TEXT) else text
+
+
+def _typed_by_a_person(rec: dict) -> bool:
+    """False for what Claude Code marks as coming from something else, such
+    as a background task reporting back. Older records carry no mark."""
+    origin = rec.get("origin")
+    return not isinstance(origin, dict) or origin.get("kind", "human") == "human"
+
+
+def _claude_events(rec: dict) -> tuple[list[dict], str | None]:
+    """One line of a Claude Code transcript as events, and whether it leaves
+    the turn "open" (more is coming) or "closed"; None when it says nothing."""
+    kind = rec.get("type")
+    if kind == "attachment":
+        # A prompt sent while a turn was running is not stored as a user
+        # record: it waits in a queue and is handed over as an attachment.
+        a = rec.get("attachment")
+        if (isinstance(a, dict) and a.get("type") == "queued_command" and isinstance(a.get("prompt"), str)
+                and a.get("commandMode", "prompt") == "prompt" and _typed_by_a_person(a)):
+            text = _claude_user_text(a["prompt"])
+            if text:
+                return [{"t": "user", "text": _cap(text, CHAT_TEXT_CAP)}], "open"
+        return [], None
+    if kind not in ("user", "assistant") or rec.get("isSidechain") or rec.get("isMeta"):
+        return [], None
+    if kind == "user" and not _typed_by_a_person(rec) and not any(
+            b.get("type") == "tool_result" for b in _blocks(rec.get("message"))):
+        return [], None   # a notice from a background task, not something typed
+    if rec.get("isCompactSummary"):
+        return [{"t": "note", "text": "Earlier messages were summarised to save space."}], None
+    events, turn = [], None
+    message = rec.get("message")
+    if kind == "user":
+        texts = []
+        for b in _blocks(message):
+            if b.get("type") == "text":
+                texts.append(str(b.get("text") or ""))
+            elif b.get("type") == "image":
+                texts.append("[image]")
+            elif b.get("type") == "tool_result":
+                events.append({"t": "result", "id": str(b.get("tool_use_id") or ""),
+                               "text": _cap(_result_text(b.get("content")), CHAT_RESULT_CAP),
+                               "error": bool(b.get("is_error"))})
+                turn = "open"
+        text = _claude_user_text("\n".join(texts))
+        if text.startswith("[Request interrupted"):
+            events.append({"t": "note", "text": "Stopped."})
+            turn = "closed"
+        elif text:
+            events.append({"t": "user", "text": _cap(text, CHAT_TEXT_CAP)})
+            turn = "open"
+        return events, turn
+    for b in _blocks(message):
+        if b.get("type") == "text" and str(b.get("text") or "").strip():
+            events.append({"t": "text", "text": _cap(str(b["text"]), CHAT_TEXT_CAP)})
+        elif b.get("type") == "tool_use":
+            events.append(_tool_event(b))
+    stop = message.get("stop_reason") if isinstance(message, dict) else None
+    turn = "open" if stop in (None, "tool_use", "pause_turn") else "closed"
+    return events, (turn if events or stop else None)
+
+
+def _grok_events(rec: dict) -> tuple[list[dict], str | None]:
+    """One line of a Grok transcript. It records no tool output and no end of
+    turn, so a reply in words is taken as the end of one."""
+    role = rec.get("role")
+    if role not in ("user", "assistant"):
+        return [], None
+    events, turn = [], None
+    for b in _blocks(rec.get("message")):
+        if b.get("type") == "text":
+            text = str(b.get("text") or "")
+            if role == "user":
+                m = _GROK_QUERY.search(text)
+                text = (m.group(1) if m else _SYS_REMINDER.sub("", text)).strip()
+                if text:
+                    events.append({"t": "user", "text": _cap(text, CHAT_TEXT_CAP)})
+                    turn = "open"
+            elif text.strip():
+                events.append({"t": "text", "text": _cap(text, CHAT_TEXT_CAP)})
+                turn = "closed"
+        elif b.get("type") == "tool_use" and role == "assistant":
+            events.append(_tool_event(b))
+            turn = "open"
+    return events, turn
+
+
+def _codex_events(rec: dict) -> tuple[list[dict], str | None]:
+    """One line of a Codex session file ("rollout"). What was said comes from
+    its `event_msg` lines, the tool calls from its `response_item` lines; the
+    same words are in both, so each is taken from one place only."""
+    p = rec.get("payload")
+    if not isinstance(p, dict):
+        return [], None
+    kind, what = rec.get("type"), p.get("type")
+    if kind == "event_msg":
+        if what == "user_message":
+            text = str(p.get("message") or "").strip()
+            return ([{"t": "user", "text": _cap(text, CHAT_TEXT_CAP)}], "open") if text else ([], None)
+        if what == "agent_message":
+            text = str(p.get("message") or "")
+            return ([{"t": "text", "text": _cap(text, CHAT_TEXT_CAP)}], None) if text.strip() else ([], None)
+        if what == "task_started":
+            return [], "open"
+        if what == "task_complete":
+            return [], "closed"
+        if what == "turn_aborted":
+            return [{"t": "note", "text": "Stopped."}], "closed"
+        if what == "context_compacted":
+            return [{"t": "note", "text": "Earlier messages were summarised to save space."}], None
+        return [], None
+    if kind != "response_item":
+        return [], None
+    call_id = str(p.get("call_id") or p.get("id") or "")
+    if what in ("function_call", "custom_tool_call", "local_shell_call"):
+        name = str(p.get("name") or ("local_shell" if what == "local_shell_call" else "tool"))
+        args = p.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"input": args}
+        if not isinstance(args, dict):
+            raw = p.get("input")
+            action = p.get("action") if isinstance(p.get("action"), dict) else {}
+            args = {"input": raw} if isinstance(raw, str) else dict(action)
+        command = args.get("command", args.get("cmd"))
+        if isinstance(command, list):   # ["bash", "-lc", "the line"]
+            words = [str(w) for w in command]
+            command = words[-1] if len(words) == 3 and words[1] in ("-lc", "-c") else " ".join(words)
+        if isinstance(command, str):
+            args = {**args, "command": command}
+        elif isinstance(args.get("input"), str) and name == "apply_patch":
+            m = re.search(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", args["input"], re.M)
+            if m:
+                args = {"path": m.group(1).strip(), **args}
+        return [_tool_event({"id": call_id, "name": name, "input": args})], "open"
+    if what in ("function_call_output", "custom_tool_call_output"):
+        out, failed = p.get("output"), False
+        if isinstance(out, str):
+            try:
+                parsed = json.loads(out)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and ("output" in parsed or "metadata" in parsed):
+                out = parsed
+        if isinstance(out, dict):
+            meta = out.get("metadata") if isinstance(out.get("metadata"), dict) else {}
+            failed = meta.get("exit_code") not in (None, 0) or out.get("success") is False
+            body = out.get("output", out.get("content"))
+            out = body if isinstance(body, str) else json.dumps(body, indent=2, ensure_ascii=False, default=str)
+        elif not isinstance(out, str):
+            out = _result_text(out)
+        return [{"t": "result", "id": call_id, "text": _cap(out, CHAT_RESULT_CAP), "error": failed}], "open"
+    if what == "web_search_call":
+        action = p.get("action") if isinstance(p.get("action"), dict) else {}
+        return [_tool_event({"id": call_id, "name": "web_search", "input": {"query": action.get("query")}})], "open"
+    return [], None
+
+
+_AGY_REQUEST = _TAG("USER_REQUEST")
+_AGY_STAMP = re.compile(r"\A(?:(?:Created|Completed) At: [^\n]*\n?)+")
+
+
+def _agy_events(rec: dict) -> tuple[list[dict], str | None]:
+    """One line of an Antigravity transcript: one "step". A step that calls
+    tools is followed by one step per call holding what it returned; neither
+    carries an id, so they are paired by position."""
+    kind, step = rec.get("type"), rec.get("step_index")
+    if kind == "USER_INPUT":
+        raw = str(rec.get("content") or "")
+        m = _AGY_REQUEST.search(raw)
+        text = (m.group(1) if m else re.sub(r"<([A-Z_]+)>.*?</\1>\s*", "", raw, flags=re.S)).strip()
+        return ([{"t": "user", "text": _cap(text, CHAT_TEXT_CAP)}], "open") if text else ([], None)
+    if kind == "PLANNER_RESPONSE":
+        events, turn = [], None
+        text = str(rec.get("content") or "")
+        if text.strip():
+            events.append({"t": "text", "text": _cap(text, CHAT_TEXT_CAP)})
+            turn = "closed"
+        calls = rec.get("tool_calls") if isinstance(rec.get("tool_calls"), list) else []
+        for i, call in enumerate(c for c in calls if isinstance(c, dict)):
+            args = call.get("args") if isinstance(call.get("args"), dict) else {}
+            args = {k: v for k, v in args.items() if k != "toolAction"}
+            if isinstance(args.get("CommandLine"), str):
+                args = {"command": args["CommandLine"], **args}
+            events.append(_tool_event({"id": f"step{step + 1 + i}" if isinstance(step, int) else "",
+                                       "name": call.get("name"), "input": args}))
+            turn = "open"
+        return events, turn
+    if kind == "GENERIC":
+        failed = rec.get("status") == "ERROR"
+        text = _AGY_STAMP.sub("", str(rec.get("content") or "")).strip()
+        if failed and rec.get("error"):
+            text = (str(rec["error"]) + "\n" + text).strip()
+        return [{"t": "result", "id": f"step{step}" if isinstance(step, int) else "",
+                 "text": _cap(text, CHAT_RESULT_CAP), "error": failed}], "open"
+    return [], None
+
+
+_CHAT_PARSERS = {"claude": _claude_events, "grok": _grok_events,
+                 "codex": _codex_events, "agy": _agy_events}
+
+# Grok writes that transcript file late: minutes after an answer is on screen
+# it can still be missing. What it works from is a small database per session,
+# a store of blobs named by their hash. One blob, the root, lists the
+# conversation's messages in order (protobuf, field 1, one 32-byte id each),
+# and each message is a JSON blob. None of this is documented; it is read
+# strictly read-only, and anything unexpected means "no chat", never a guess.
+GROK_PAGE = 60   # messages read at first, and per "earlier" page
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _pb_fields(buf: bytes):
+    """(field number, wire type, value) for each top-level protobuf field."""
+    def varint(i):
+        n = shift = 0
+        while True:
+            b = buf[i]
+            i += 1
+            n |= (b & 0x7F) << shift
+            if not b & 0x80:
+                return n, i
+            shift += 7
+            if shift > 63:
+                raise ValueError("varint too long")
+    i = 0
+    while i < len(buf):
+        key, i = varint(i)
+        wire = key & 7
+        if wire == 0:
+            value, i = varint(i)
+        elif wire == 2:
+            n, i = varint(i)
+            if i + n > len(buf):
+                raise ValueError("field runs past the end")
+            value, i = buf[i:i + n], i + n
+        elif wire in (1, 5):
+            n = 8 if wire == 1 else 4
+            value, i = buf[i:i + n], i + n
+        else:
+            raise ValueError(f"wire type {wire}")
+        yield key >> 3, wire, value
+
+
+def _grok_db_events(msg: dict) -> tuple[list[dict], str | None]:
+    """One message of Grok's database as events."""
+    role = msg.get("role")
+    events, turn = [], None
+    if role == "user":
+        # Only what was typed carries this tag; the rest is context Grok adds.
+        text = "\n".join(str(b.get("text") or "") for b in _blocks(msg) if b.get("type") == "text")
+        m = _GROK_QUERY.search(text)
+        if m and m.group(1).strip():
+            events.append({"t": "user", "text": _cap(m.group(1).strip(), CHAT_TEXT_CAP)})
+            turn = "open"
+        elif text.lstrip().startswith("[Previous conversation summary]") or "<conversation_summary>" in text:
+            # Grok dropped what came before from its own working copy.
+            events.append({"t": "note", "text": "Earlier messages were summarised by Grok to save space."})
+    elif role == "assistant":
+        turn = "closed"
+        for b in _blocks(msg):
+            if b.get("type") == "text" and str(b.get("text") or "").strip():
+                events.append({"t": "text", "text": _cap(str(b["text"]), CHAT_TEXT_CAP)})
+            elif b.get("type") == "tool-call":
+                events.append(_tool_event({"id": b.get("toolCallId"), "name": b.get("toolName"),
+                                           "input": b.get("args") if isinstance(b.get("args"), dict) else b.get("input")}))
+                turn = "open"
+    elif role == "tool":
+        opts = msg.get("providerOptions") if isinstance(msg.get("providerOptions"), dict) else {}
+        high = (opts.get("cursor") or {}).get("highLevelToolCallResult") if isinstance(opts.get("cursor"), dict) else None
+        failed = bool(high.get("isError")) if isinstance(high, dict) else False
+        for b in _blocks(msg):
+            if b.get("type") == "tool-result":
+                result = b.get("result")
+                text = result if isinstance(result, str) else json.dumps(result, indent=2, ensure_ascii=False, default=str)
+                events.append({"t": "result", "id": str(b.get("toolCallId") or ""),
+                               "text": _cap(text, CHAT_RESULT_CAP), "error": failed})
+                turn = "open"
+    return events, turn
+
+
+def _read_grok_db(db: Path, after: int | None = None, before: int | None = None,
+                  mark: str | None = None) -> dict:
+    """Events from Grok's session database. Offsets count messages, and `mark`
+    is the id of the last one read: when the list no longer has that message
+    there (Grok rewrote it to save context) the page has to start over."""
+    con = sqlite3.connect(f"file:{urlquote(str(db))}?mode=ro", uri=True, timeout=0.5)
+    try:
+        def value(table, key):
+            row = con.execute(f"select value from {table} where key = ?", (key,)).fetchone()
+            return row[0] if row else None
+        manifest = json.loads(value("ItemTable", "agentHost:sessionManifest") or b"{}")
+        root_id = manifest.get("latestRootBlobIdHex")
+        if not isinstance(root_id, str) or not _HEX64.match(root_id):
+            return {"events": [], "start": 0, "offset": 0, "turn": None, "mark": ""}
+        root = value("cursorDiskKV", "agentKv:blob:" + root_id) or b""
+        ids = [v.hex() for f, w, v in _pb_fields(bytes(root)) if f == 1 and w == 2 and len(v) == 32]
+
+        def page(lo, hi):
+            events, turn = [], None
+            for mid in ids[lo:hi]:
+                raw = value("cursorDiskKV", "agentKv:blob:" + mid)
+                try:
+                    msg = json.loads(raw) if raw else None
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                try:
+                    got, t = _grok_db_events(msg)
+                except (AttributeError, TypeError, KeyError, ValueError):
+                    continue
+                events.extend(got)
+                turn = t or turn
+            return {"events": events, "start": lo, "offset": hi, "turn": turn,
+                    "mark": ids[hi - 1] if hi else ""}
+
+        if after is not None:
+            if after > len(ids) or (after and ids[after - 1] != mark):
+                raise ValueError("the conversation was rewritten")
+            return page(after, len(ids))
+        if before is not None:
+            hi = min(before, len(ids))
+            return page(max(0, hi - GROK_PAGE), hi)
+        span = GROK_PAGE
+        while True:
+            got = page(max(0, len(ids) - span), len(ids))
+            if got["start"] == 0 or sum(e["t"] in ("user", "text") for e in got["events"]) >= CHAT_MIN_EVENTS:
+                return got
+            span *= 4
+    finally:
+        con.close()
+
+
+# opencode keeps every conversation in one database: a row per message and a
+# row per "part" of it (a stretch of text, a tool call with its result). A
+# part is rewritten in place while it streams, so one is handed to the page
+# only once it is finished; the page never has to take anything back.
+OPENCODE_PAGE = 150   # parts read at first, and per "earlier" page
+
+
+def _opencode_part_done(part: dict, message: dict, last_message: bool) -> bool:
+    if not last_message or (isinstance(message.get("time"), dict) and message["time"].get("completed")):
+        return True
+    kind = part.get("type")
+    if kind == "tool":
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        return state.get("status") in ("completed", "error")
+    if kind in ("text", "reasoning"):
+        if message.get("role") == "user":
+            return True
+        return bool(isinstance(part.get("time"), dict) and part["time"].get("end"))
+    return True
+
+
+def _opencode_events(part: dict, message: dict) -> tuple[list[dict], str | None]:
+    """One part of an opencode message as events."""
+    kind, role = part.get("type"), message.get("role")
+    if kind == "text":
+        text = str(part.get("text") or "")
+        if not text.strip() or part.get("synthetic") or part.get("ignored"):
+            return [], None   # context opencode added on its own
+        if role == "user":
+            return [{"t": "user", "text": _cap(text.strip(), CHAT_TEXT_CAP)}], "open"
+        return [{"t": "text", "text": _cap(text, CHAT_TEXT_CAP)}], None
+    if kind == "tool":
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        call_id = str(part.get("callID") or part.get("id") or "")
+        inp = state.get("input") if isinstance(state.get("input"), dict) else {}
+        if not inp and isinstance(state.get("title"), str):
+            inp = {"title": state["title"]}
+        failed = state.get("status") == "error"
+        out = state.get("error") if failed else state.get("output")
+        if not isinstance(out, str):
+            out = "" if out is None else json.dumps(out, indent=2, ensure_ascii=False, default=str)
+        return [_tool_event({"id": call_id, "name": part.get("tool"), "input": inp}),
+                {"t": "result", "id": call_id, "text": _cap(out, CHAT_RESULT_CAP), "error": failed}], "open"
+    if kind == "step-finish":
+        return [], ("open" if part.get("reason") == "tool-calls" else "closed")
+    if kind == "compaction":
+        return [{"t": "note", "text": "Earlier messages were summarised to save space."}], None
+    return [], None
+
+
+def _read_opencode_db(db: Path, session: str, after: int | None = None, before: int | None = None,
+                      mark: str | None = None) -> dict:
+    """Events from one session of opencode's database. Offsets count parts in
+    reading order, and `mark` is the id of the last one read: when that part
+    is no longer there (a revert, a compaction) the page starts over."""
+    con = sqlite3.connect(f"file:{urlquote(str(db))}?mode=ro", uri=True, timeout=0.5)
+    try:
+        rows = con.execute(
+            "select p.id, p.message_id from part p join message m on m.id = p.message_id "
+            "where p.session_id = ? order by m.time_created, m.id, p.id", (session,)).fetchall()
+        ids = [r[0] for r in rows]
+        last_mid = rows[-1][1] if rows else None
+        newest = con.execute("select id, data from message where session_id = ? "
+                             "order by time_created desc, id desc limit 1", (session,)).fetchone()
+        messages: dict[str, dict] = {}
+
+        def message(mid):
+            if mid not in messages:
+                row = con.execute("select data from message where id = ?", (mid,)).fetchone()
+                try:
+                    got = json.loads(row[0]) if row else {}
+                except ValueError:
+                    got = {}
+                messages[mid] = got if isinstance(got, dict) else {}
+            return messages[mid]
+
+        def page(lo, hi, live):
+            events, turn, stop = [], None, lo
+            for pid, mid in rows[lo:hi]:
+                row = con.execute("select data from part where id = ?", (pid,)).fetchone()
+                try:
+                    part = json.loads(row[0]) if row else None
+                except ValueError:
+                    part = None
+                msg = message(mid)
+                if isinstance(part, dict):
+                    if live and not _opencode_part_done(part, msg, mid == last_mid and (not newest or newest[0] == mid)):
+                        break   # still being written: it waits for the next poll
+                    try:
+                        got, t = _opencode_events(part, msg)
+                    except (AttributeError, TypeError, KeyError, ValueError):
+                        got, t = [], None
+                    events.extend(got)
+                    turn = t or turn
+                stop += 1
+            if live and stop == len(ids) and newest:
+                # A reply cut short leaves no closing part, only an error on
+                # the message itself.
+                try:
+                    tail = json.loads(newest[1])
+                except ValueError:
+                    tail = {}
+                if isinstance(tail, dict) and isinstance(tail.get("error"), dict):
+                    turn = "closed"
+            return {"events": events, "start": lo, "offset": stop, "turn": turn,
+                    "mark": ids[stop - 1] if stop else ""}
+
+        if after is not None:
+            if after > len(ids) or (after and ids[after - 1] != mark):
+                raise ValueError("the conversation was rewritten")
+            return page(after, len(ids), True)
+        if before is not None:
+            hi = min(before, len(ids))
+            return page(max(0, hi - OPENCODE_PAGE), hi, False)
+        span = OPENCODE_PAGE
+        while True:
+            got = page(max(0, len(ids) - span), len(ids), True)
+            if got["start"] == 0 or sum(e["t"] in ("user", "text") for e in got["events"]) >= CHAT_MIN_EVENTS:
+                return got
+            span *= 4
+    finally:
+        con.close()
+
+
+def _read_chat(path: Path, parse, after: int | None = None, before: int | None = None) -> dict:
+    """Events from a transcript, by byte range.
+
+    `after` reads what was appended since that offset (the page's poll).
+    `before` reads the stretch ending there (the page's "earlier" button).
+    Neither reads the end of the file, far enough back to fill a screen.
+    Only whole lines are read: one still being written waits for the next poll.
+    """
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if after is not None:
+            if after > size:
+                raise ValueError("the transcript is shorter than the offset")
+            windows = [(after, size)]
+        else:
+            end = size if before is None else min(before, size)
+            spans, span = [], CHAT_WINDOW
+            while True:
+                spans.append((max(0, end - span), end))
+                if spans[-1][0] == 0 or span >= CHAT_MAX_WINDOW:
+                    break
+                span *= 4
+            windows = spans
+        for i, (start, end) in enumerate(windows):
+            fh.seek(start)
+            data = fh.read(end - start)
+            # Drop a line cut in half at either edge.
+            if start > 0 and after is None:
+                cut = data.find(b"\n")
+                data, start = (data[cut + 1:], start + cut + 1) if cut >= 0 else (b"", end)
+            last = data.rfind(b"\n")
+            data, stop = (data[:last + 1], start + last + 1) if last >= 0 else (b"", start)
+            events, turn = [], None
+            for line in data.splitlines():
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                try:
+                    got, t = parse(rec)
+                except (AttributeError, TypeError, KeyError, ValueError):
+                    continue  # a record in a shape this code has not met
+                events.extend(got)
+                turn = t or turn
+            enough = sum(e["t"] in ("user", "text") for e in events) >= CHAT_MIN_EVENTS
+            if enough or start == 0 or i == len(windows) - 1:
+                return {"events": events, "start": start, "offset": stop, "turn": turn}
+    return {"events": [], "start": 0, "offset": 0, "turn": None}
+
+
+def _pane_processes(pane_pid: int, depth: int = 4) -> list[int]:
+    """The pane's own process and what runs under it, nearest first: the
+    shell, the agent it started, a wrapper script in between.
+
+    A pane id would be shorter, and it is what Claude Code records, but pane
+    ids repeat from one tmux server to the next; a process id does not.
+    """
+    out, level = [pane_pid], [pane_pid]
+    for _ in range(depth):
+        nxt = []
+        for pid in level:
+            try:
+                tasks = list(Path(f"/proc/{pid}/task").iterdir())
+            except OSError:
+                continue
+            for task in tasks:
+                try:
+                    nxt.extend(int(c) for c in (task / "children").read_text().split())
+                except (OSError, ValueError):
+                    continue
+        if not nxt:
+            break
+        out.extend(nxt)
+        level = nxt
+    return out
+
+
+def _grok_homes() -> list[Path]:
+    """Every Grok state directory in the home folder: `~/.grok`, and the ones
+    a wrapper points GROK_HOME at to keep a second login (`~/.grok-work`)."""
+    try:
+        return sorted(p for p in Path.home().glob(".grok*") if (p / "active_sessions.json").is_file())
+    except OSError:
+        return []
+
+
+def _grok_transcript(pids: list[int]) -> dict | None:
+    """The conversation of the Grok among a pane's processes: its database,
+    and for a Grok too old to have one, its transcript file. Both are None
+    for a session that has not said anything yet."""
+    for home in _grok_homes():
+        try:
+            active = json.loads((home / "active_sessions.json").read_text())
+        except (OSError, ValueError):
+            continue
+        for a in active if isinstance(active, list) else []:
+            try:
+                sid, pid = a["session_id"], int(a["pid"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not isinstance(sid, str) or not _UUID.match(sid) or pid not in pids:
+                continue
+            db = home / "agent-host" / "sessions" / sid / "session.sqlite"
+            if db.is_file():
+                return {"sid": sid, "db": db, "path": None}
+            found = list((home / "agent-host" / "projects").glob(f"*/agent-transcripts/{sid}/{sid}.jsonl"))
+            return {"sid": sid, "db": None, "path": found[0] if found else None}
+    return None
+
+
+def _claude_transcript(pids: list[int]) -> dict | None:
+    """The conversation of the Claude Code among a pane's processes, from the
+    small file it keeps per running process (see _claude_sessions_by_pane)."""
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for pid in pids:
+        try:
+            sid = json.loads((root / "sessions" / f"{pid}.json").read_text())["sessionId"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(sid, str) or not _UUID.match(sid):
+            continue
+        found = list((root / "projects").glob(f"*/{sid}.jsonl"))
+        return {"sid": sid, "db": None, "path": found[0] if found else None}
+    return None
+
+
+def _proc_comm(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/comm").read_text().strip()
+    except OSError:
+        return ""
+
+
+def _proc_files(pid: int) -> list[str]:
+    """The files a process has open."""
+    out = []
+    try:
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                out.append(os.readlink(fd))
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def _proc_started(pid: int) -> float | None:
+    """When a process started, in seconds since the epoch."""
+    try:
+        ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19])
+        boot = next(int(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines()
+                    if l.startswith("btime"))
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+    return boot + ticks / os.sysconf("SC_CLK_TCK")
+
+
+_AGY_LOCK = re.compile(r"^(.*)/presence/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.lock$")
+_CODEX_ROLLOUT = re.compile(r"/sessions/.*/rollout-[^/]*\.jsonl$")
+_OPENCODE_SESSION = re.compile(r"^ses_[0-9A-Za-z]{6,60}$")
+
+
+def _agy_transcript(pids: list[int]) -> dict | None:
+    """The conversation of the Antigravity among a pane's processes. It holds
+    a lock file named after the conversation for as long as it has it open."""
+    for pid in pids:
+        if _proc_comm(pid) not in ("agy", "antigravity"):
+            continue
+        best = None
+        for f in _proc_files(pid):
+            m = _AGY_LOCK.match(f)
+            if not m:
+                continue
+            logs = Path(m.group(1)) / "brain" / m.group(2) / ".system_generated" / "logs"
+            path = next((q for q in (logs / "transcript_full.jsonl", logs / "transcript.jsonl") if q.is_file()), None)
+            when = path.stat().st_mtime if path else 0
+            if best is None or when > best[0]:
+                best = (when, {"sid": m.group(2), "db": None, "path": path})
+        # No lock yet: a new conversation that has not said anything.
+        return best[1] if best else {"sid": f"new-{pid}", "db": None, "path": None}
+    return None
+
+
+def _codex_transcript(pids: list[int]) -> dict | None:
+    """The conversation of the Codex among a pane's processes: the session
+    file it has open, or the newest one it wrote for this directory."""
+    for pid in pids:
+        if not _proc_comm(pid).startswith("codex"):
+            continue
+        for f in _proc_files(pid):
+            if _CODEX_ROLLOUT.search(f) and Path(f).is_file():
+                return {"sid": Path(f).stem, "db": None, "path": Path(f)}
+        started = _proc_started(pid)
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+        try:
+            files = sorted(root.glob("*/*/*/rollout-*.jsonl"), key=lambda q: q.stat().st_mtime, reverse=True)
+        except OSError:
+            files = []
+        for f in files[:40]:
+            if started is not None and f.stat().st_mtime < started:
+                break
+            try:
+                with f.open() as fh:
+                    meta = json.loads(fh.readline())
+                if meta["payload"]["cwd"] == cwd:
+                    return {"sid": f.stem, "db": None, "path": f}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+        return {"sid": f"new-{pid}", "db": None, "path": None}
+    return None
+
+
+def _opencode_transcript(pids: list[int]) -> dict | None:
+    """The conversation of the opencode among a pane's processes. opencode
+    does not say which session a process is in, so it is the one named on the
+    command line, or the newest one in the process's directory that it has
+    written to since it started; with `--continue`, the newest one there."""
+    for pid in pids:
+        if _proc_comm(pid) != "opencode":
+            continue
+        db = next((Path(f) for f in _proc_files(pid) if f.endswith("/opencode.db")), None)
+        if db is None:
+            db = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode" / "opencode.db"
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+            argv = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if not db.is_file():
+            return None
+        named = next((argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("-s", "--session")), None)
+        named = named or next((a.split("=", 1)[1] for a in argv if a.startswith("--session=")), None)
+        started = _proc_started(pid)
+        con = sqlite3.connect(f"file:{urlquote(str(db))}?mode=ro", uri=True, timeout=0.5)
+        try:
+            if named and _OPENCODE_SESSION.match(named):
+                row = con.execute("select id from session where id = ?", (named,)).fetchone()
+            else:
+                row = con.execute(
+                    "select id, time_updated from session where directory = ? and parent_id is null "
+                    "order by time_updated desc limit 1", (cwd,)).fetchone()
+                resumed = any(a in ("-c", "--continue") for a in argv)
+                if row and not resumed and (started is None or row[1] < started * 1000 - 2000):
+                    row = None
+        finally:
+            con.close()
+        if not row:
+            return {"sid": f"new-{pid}", "db": None, "path": None}
+        return {"sid": row[0], "db": db, "path": None, "reader": "opencode"}
+    return None
+
+
+def _chat_source(name: str) -> dict | None:
+    """The transcript behind a live session; None when it is not running an
+    agent this code can read."""
+    r = tmux("display-message", "-p", "-t", f"={name}:", "#{pane_pid}")
+    try:
+        pids = _pane_processes(int(r.stdout.strip())) if r.returncode == 0 else []
+    except ValueError:
+        return None
+    if not pids:
+        return None
+    for source, find in (("claude", _claude_transcript), ("grok", _grok_transcript),
+                         ("opencode", _opencode_transcript), ("agy", _agy_transcript),
+                         ("codex", _codex_transcript)):
+        try:
+            hit = find(pids)
+        except OSError:
+            hit = None
+        if hit:
+            return {"source": source, **hit}
+    return None
+
+
+@app.get("/api/sessions/{name}/chat")
+def session_chat(name: str, after: int | None = None, before: int | None = None,
+                 sid: str | None = None, mark: str = ""):
+    """The session's conversation as chat events.
+
+    First call: no arguments. Then `after=<offset>&sid=<sid>&mark=<mark>`,
+    all three from the last answer, every few seconds; when the pane has moved
+    on to another conversation (`/clear`, a new chat) the answer is a fresh
+    first read with `reset` set. `source` is null for a session with nothing
+    to show, and the page keeps the terminal.
+
+    Not `async`: a first read parses megabytes, and the event loop also
+    carries every open terminal.
+    """
+    if not VALID_NAME.match(name):
+        raise HTTPException(status_code=400, detail="invalid session name")
+    if (after is not None and after < 0) or (before is not None and before < 0):
+        raise HTTPException(status_code=400, detail="bad offset")
+    if tmux("has-session", "-t", f"={name}").returncode != 0:
+        raise HTTPException(status_code=404, detail="no such session")
+    busy = HTTPException(status_code=503, detail="the conversation is busy; try again")
+    try:
+        src = _chat_source(name)
+    except sqlite3.Error:
+        raise busy
+    if not src:
+        return {"source": None}
+    reset = bool(sid) and sid != src["sid"]
+    screen = _screen(name)
+    head = {"source": src["source"], "sid": src["sid"], "stop": _STOP_KEYS.get(src["source"], "ctrl-c"),
+            "pending": blocked_command(screen), **pane_state(screen, src["source"])}
+    if src["db"] is None and src["path"] is None:   # a new conversation: nothing written yet
+        return {**head, "reset": reset, "events": [], "start": 0, "offset": 0, "turn": None, "mark": ""}
+    if src.get("reader") == "opencode":
+        read = lambda **kw: _read_opencode_db(src["db"], src["sid"], **kw)   # noqa: E731
+    elif src["db"] is not None:
+        read = lambda **kw: _read_grok_db(src["db"], **kw)   # noqa: E731
+    else:
+        # A file has no mark. One sent here means the page was reading a
+        # database that has since gone: its offsets count something else.
+        reset = reset or bool(mark)
+        read = lambda **kw: {**_read_chat(src["path"], _CHAT_PARSERS[src["source"]],   # noqa: E731
+                                          **{k: v for k, v in kw.items() if k != "mark"}), "mark": ""}
+    try:
+        if reset or (after is None and before is None):
+            page = read()
+        else:
+            page = read(after=after, before=before, mark=mark)
+    except ValueError:   # shorter or rewritten under the page: start over
+        page, reset = read(), True
+    except sqlite3.Error:
+        # Locked for a moment, or mid-write: the page asks again shortly.
+        raise busy
+    except OSError:
+        return {"source": None}
+    return {**head, "reset": reset, **page}
+
+
+# --- saved sessions ----------------------------------------------------------
+# tmux keeps sessions alive across a couchdeck restart, but not across a
+# reboot, a crash of the tmux server or `tmux kill-server`. So the list is
+# written to a file every SNAPSHOT_EVERY seconds: name, directory, what was
+# running, the agent's own conversation id when it can be told, and the last
+# lines on screen.
+#
+# The file tells "closed" from "lost" by the tmux server it last saw
+# (`pid:start_time`). A session that disappears while that server lives on was
+# closed on purpose and is dropped. When the server itself is gone, everything
+# it held moves to `saved`: the deck keeps showing those cards, and opening one
+# starts a new tmux session in the same directory with the agent's resume
+# command. Nothing is restarted until it is opened.
+SNAPSHOT_EVERY = 30
+_SHELLS = frozenset({"bash", "zsh", "fish", "sh", "dash", "ksh", "tcsh", "nu"})
+_UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+_state_lock = threading.Lock()
+
+
+def _sessions_state_path() -> Path:
+    raw = os.environ.get("COUCHDECK_SESSIONS_STATE", "")
+    if raw:
+        return Path(raw)
+    return Path.home() / ".local" / "state" / "couchdeck-sessions.json"
+
+
+def _read_sessions_state() -> dict:
+    """{"server": id or None, "live": {name: entry}, "saved": {name: entry}}.
+    Anything unreadable or misshapen counts as empty. Call with _state_lock held."""
+    state = {"server": None, "live": {}, "saved": {}}
+    try:
+        data = json.loads(_sessions_state_path().read_text())
+    except (OSError, ValueError):
+        return state
+    if not isinstance(data, dict):
+        return state
+    if isinstance(data.get("server"), str):
+        state["server"] = data["server"]
+    for key in ("live", "saved"):
+        entries = data.get(key)
+        if isinstance(entries, dict):
+            state[key] = {
+                n: e for n, e in entries.items()
+                if isinstance(n, str) and VALID_NAME.match(n) and isinstance(e, dict)
+            }
+    return state
+
+
+def _write_sessions_state(state: dict) -> None:
+    path = _sessions_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    # It holds lines from every screen: for this user's eyes only.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w") as fh:
+        os.fchmod(fd, 0o600)   # one left from before keeps its old mode otherwise
+        fh.write(json.dumps(state))
+    tmp.replace(path)
+
+
+def _claude_sessions_by_pane() -> dict[str, str]:
+    """tmux pane id -> the conversation id of the Claude Code running in it.
+
+    Claude Code keeps one small file per running process, naming its
+    conversation and the tmux pane it started in. That file is not a documented
+    interface, so this is best effort: when it is missing or changes shape the
+    answer is empty and a saved Claude session falls back to `--continue`.
+    """
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
+    newest: dict[str, tuple[float, str]] = {}
+    try:
+        files = list(root.glob("*.json"))
+    except OSError:
+        return {}
+    for f in files:
+        try:
+            d = json.loads(f.read_text())
+            pane = str(d["tmux"]).rsplit(".", 1)[-1]
+            sid = d["sessionId"]
+            started = float(d.get("startedAt") or 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if not pane.startswith("%") or not isinstance(sid, str) or not _UUID.match(sid):
+            continue
+        if not Path(f"/proc/{d.get('pid')}").exists():
+            continue  # left behind by a process that is gone; the pane id may be reused
+        if pane not in newest or started > newest[pane][0]:
+            newest[pane] = (started, sid)
+    return {pane: sid for pane, (_, sid) in newest.items()}
+
+
+def _system_stopping() -> bool:
+    """True while the machine shuts down. Agents exit a moment before tmux
+    does, and a snapshot taken in between would save every one as a shell."""
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "is-system-running"],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip() == "stopping"
+
+
+_INTERPRETERS = frozenset({"bash", "sh", "dash", "zsh", "env", "node", "bun", "python", "python3"})
+
+
+def _foreground(pane_pid: str) -> tuple[bool, list[str]] | None:
+    """(the shell is at its prompt, argv of what runs in front otherwise).
+
+    The pane's command name cannot say this: a wrapper script started with
+    `#!/usr/bin/env bash` shows as `bash`, exactly like an idle shell. The
+    terminal's foreground process group can. None where /proc cannot be read
+    (not Linux), and the caller falls back to the command name.
+    """
+    try:
+        stat = Path(f"/proc/{int(pane_pid)}/stat").read_text()
+        comm = stat[stat.index("(") + 1:stat.rindex(")")]
+        fields = stat[stat.rindex(")") + 2:].split()
+        pgrp, tpgid = int(fields[2]), int(fields[5])
+        if tpgid <= 0:
+            return None
+        if tpgid == pgrp and comm in _SHELLS:
+            return True, []
+        raw = Path(f"/proc/{tpgid}/cmdline").read_bytes()
+    except (OSError, ValueError, IndexError):
+        return None
+    return False, [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+
+
+def _template_words(template: str) -> list[str]:
+    """A launcher template as the argv its program ends up with: without an
+    `env -u X VAR=value` prefix, and with the program's path cut to its name."""
+    try:
+        words = shlex.split(template)
+    except ValueError:
+        return []
+    if words and words[0] == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or "=" in words[0]):
+            words = words[2:] if words[0] == "-u" else words[1:]
+    while words and "=" in words[0] and not words[0].startswith(("-", "/")):
+        words = words[1:]
+    if words:
+        words[0] = Path(words[0]).name
+    return words
+
+
+def _guess_launcher(argv: list[str]) -> str | None:
+    """The id of the launcher whose template this argv starts with: `bash
+    /opt/tools/wrap fast` is `wrap fast` and not `wrap fast-two`. The
+    longest template wins; a tie is no answer."""
+    words = list(argv)
+    if len(words) > 1 and Path(words[0]).name in _INTERPRETERS and not words[1].startswith("-"):
+        words = words[1:]  # a script: the interpreter is not the program
+    if not words:
+        return None
+    words[0] = Path(words[0]).name
+    best, best_len = [], 0
+    for l in launchers():
+        t = _template_words(l["template"])
+        if not t or len(t) > len(words):
+            continue
+        if all("{name}" in tw or tw == w for tw, w in zip(t, words)):
+            if len(t) > best_len:
+                best, best_len = [l], len(t)
+            elif len(t) == best_len:
+                best.append(l)
+    return best[0]["id"] if len(best) == 1 else None
+
+
+def _tmux_sessions_now() -> tuple[str | None, dict[str, dict]]:
+    """(tmux server id, {name: entry}) as tmux has it now; (None, {}) without a server."""
+    r = tmux(
+        "list-sessions", "-F",
+        "#{pid}:#{start_time}\t#{session_name}\t#{session_created}\t#{session_activity}",
+    )
+    if r.returncode != 0:
+        return None, {}
+    p = tmux(
+        "list-panes", "-a",
+        "-f", "#{&&:#{window_active},#{pane_active}}",
+        "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}",
+    )
+    panes = {}
+    if p.returncode == 0:
+        for line in p.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 5:
+                panes[parts[0]] = parts[1:]
+    agents = _claude_sessions_by_pane()
+    server, current = None, {}
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 4 or not VALID_NAME.match(parts[1]):
+            continue  # restore could not recreate it under that name anyway
+        server = parts[0]
+        name = parts[1]
+        pane_id, pane_pid, command, path = panes.get(name, ["", "", "", ""])
+        entry = {
+            "created": int(parts[2]),
+            "activity": int(parts[3]),
+            "command": command,
+            "path": path,
+            "preview": _preview(name),
+        }
+        if pane_id in agents:
+            entry["agent"] = agents[pane_id]
+        fg = _foreground(pane_pid)
+        if fg is not None:
+            entry["prompt"] = fg[0]
+            guess = _guess_launcher(fg[1])
+            if guess:
+                entry["guess"] = guess
+        current[name] = entry
+    return server, current
+
+
+def _merge_snapshot(state: dict, server: str | None, current: dict[str, dict], now: int) -> dict:
+    """Fold what tmux has now into the saved state. Pure: no tmux, no file."""
+    live, saved = dict(state["live"]), dict(state["saved"])
+    if server != state["server"]:
+        # The server those sessions were on is gone, and they went with it.
+        for name, e in live.items():
+            e = dict(e)
+            e.pop("missing", None)
+            e["lost"] = now
+            saved[name] = e
+        live = {}
+    merged = {}
+    for name, cur in current.items():
+        # Or from `saved`: one tmux call that failed reads as a lost server, and
+        # the next round finds the very same session again.
+        old = live.get(name) or saved.get(name)
+        if old and old.get("created") == cur["created"]:
+            if "launcher" in old:
+                cur["launcher"] = old["launcher"]
+            if not cur["preview"] and old.get("preview"):
+                cur["preview"] = old["preview"]  # the capture failed; keep what was there
+        merged[name] = cur
+        saved.pop(name, None)  # running again, whoever started it
+    for name, old in live.items():
+        # Gone while its server lives: closed on purpose. It is kept for one
+        # more round, because a server going down is seen first as sessions
+        # vanishing one by one, and those must end up saved, not dropped.
+        if name not in merged and "missing" not in old:
+            merged[name] = {**old, "missing": now}
+    return {"server": server, "live": merged, "saved": saved}
+
+
+def _snapshot_sessions() -> None:
+    if _system_stopping():
+        return
+    server, current = _tmux_sessions_now()
+    with _state_lock:
+        state = _read_sessions_state()
+        new = _merge_snapshot(state, server, current, int(time.time()))
+        if new != state:
+            _write_sessions_state(new)
+
+
+async def _snapshot_loop():
+    while True:
+        try:
+            await asyncio.to_thread(_snapshot_sessions)
+        except Exception:
+            log.exception("saving the session list failed")
+        await asyncio.sleep(SNAPSHOT_EVERY)
+
+
+def _record_launch(name: str, cwd: Path, launcher_id: str | None) -> None:
+    """Note a session the deck just started, and with which launcher, without
+    waiting for the next snapshot. The launcher is what tells a later restore
+    how to bring the agent back; the pane's command name alone often cannot."""
+    r = tmux("display-message", "-p", "-t", f"={name}:", "#{pid}:#{start_time}\t#{session_created}")
+    parts = r.stdout.strip().split("\t") if r.returncode == 0 else []
+    if len(parts) != 2 or not parts[1].isdigit():
+        return
+    entry = {"created": int(parts[1]), "activity": int(time.time()),
+             "command": "", "path": str(cwd), "preview": []}
+    if launcher_id:
+        entry["launcher"] = launcher_id
+    with _state_lock:
+        state = _read_sessions_state()
+        if state["server"] != parts[0]:
+            # A new server since the last snapshot: what the old one held is saved.
+            state = _merge_snapshot(state, parts[0], {}, int(time.time()))
+        state["live"][name] = entry
+        state["saved"].pop(name, None)
+        _write_sessions_state(state)
+
+
+def _infer_launcher(command: str, ls: list[dict] | None = None) -> dict | None:
+    """The launcher a pane's command name points at: the one whose template
+    starts with that program, or with a wrapper named after it (`grok-work`)."""
+    if not command:
+        return None
+    firsts = []
+    for l in (launchers() if ls is None else ls):
+        try:
+            words = shlex.split(l["template"])
+        except ValueError:
+            words = []
+        if words:
+            firsts.append((Path(words[0]).name, l))
+    # Several launchers behind one program (`wrap fast`, `wrap other`) cannot be
+    # told apart by its name, and guessing could bring a conversation back on
+    # the wrong model. Then there is no answer, and it comes back as a shell.
+    for match in (lambda first: first == command,
+                  lambda first: first.startswith(command + "-")):
+        found = [l for first, l in firsts if match(first)]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def _saved_launcher(entry: dict, ls: list[dict] | None = None) -> dict | None:
+    """The launcher behind a saved session; None for one that was at a shell.
+
+    In order: the launcher the deck started it with, the one its command line
+    matched at the last snapshot, the one its command name points at.
+    """
+    prompt = entry.get("prompt")
+    if prompt is True or (prompt is None and entry.get("command") in _SHELLS):
+        return None  # the agent had exited: a shell is where it was left
+    ls = launchers() if ls is None else ls
+    known = {x["id"]: x for x in ls}
+    l = known.get(entry.get("launcher")) or known.get(entry.get("guess")) \
+        or _infer_launcher(entry.get("command", ""), ls)
+    return l if l and l["template"] else None
+
+
+def _session_kind(entry: dict | None, command: str, ls: list[dict]) -> str:
+    """The group a session's card goes in: the id of the launcher behind it,
+    or "shell". `entry` is its line in the snapshot, which knows what the deck
+    started and what a wrapper script is really running; a session too new to
+    have one is judged by its command name alone."""
+    l = _saved_launcher(entry, ls) if entry else _infer_launcher(command, ls)
+    return l["id"] if l and l["template"] else "shell"
+
+
+def _resume_command(name: str, entry: dict, launcher: dict | None) -> str | None:
+    """The line that brings a saved session's agent back, or None."""
+    if launcher is None:
+        return None
+    sid = entry.get("agent")
+    if launcher.get("resume") and isinstance(sid, str) and _UUID.match(sid):
+        cmd = launcher["resume"].replace("{session}", shlex.quote(sid))
+    elif launcher.get("continue"):
+        cmd = launcher["continue"]
+    else:
+        return None
+    return cmd.replace("{name}", shlex.quote(name))
+
+
+@app.post("/api/sessions/{name}/restore")
+async def restore_session(name: str):
+    """Bring back a session that was lost with its tmux server.
+
+    A new session opens in the same directory. An agent whose launcher has a
+    resume line is restarted on its old conversation. One that has none comes
+    back as a shell with the launch command returned as `pending`, for the
+    compose box: the user sends it, as with any pending command.
+    """
+    if not VALID_NAME.match(name):
+        raise HTTPException(status_code=400, detail="invalid session name")
+    with _state_lock:
+        entry = _read_sessions_state()["saved"].get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="no saved session by that name")
+    if tmux("has-session", "-t", f"={name}").returncode == 0:
+        with _state_lock:
+            state = _read_sessions_state()
+            state["saved"].pop(name, None)
+            _write_sessions_state(state)
+        return {"ok": True, "name": name, "resumed": False, "pending": None}
+    # Absolute before resolve(): an empty or relative path would otherwise
+    # resolve against couchdeck's own directory and pass.
+    raw = entry.get("path")
+    cwd, usable = Path.home(), False
+    if isinstance(raw, str) and raw.startswith("/"):
+        try:
+            cwd = Path(raw).resolve()
+            usable = cwd.is_dir()
+        except (OSError, ValueError):
+            usable = False
+    if not usable:
+        raise HTTPException(
+            status_code=409,
+            detail=f"its directory is gone: {entry.get('path') or '(unknown)'}",
+        )
+    launcher = _saved_launcher(entry)
+    command = _resume_command(name, entry, launcher)
+    pending = None
+    if launcher is not None and command is None:
+        pending = launcher["template"].replace("{name}", shlex.quote(name))
+    _start_session(name, cwd, command)
+    _record_launch(name, cwd, launcher["id"] if launcher else None)
+    return {"ok": True, "name": name, "resumed": command is not None, "pending": pending}
 
 
 # Generous for any real terminal (a 4K display at a tiny font is ~500 cols) but

@@ -100,9 +100,16 @@ def test_copy_endpoint_reads_the_pane(client, auth, session_name):
     # already has the folder's name, so this failed only some of the time.
     assert tmux("new-session", "-d", "-e", "COUCHDECK_SESSION=1", "-s", name,
                 "-x", "80", "-y", "10").returncode == 0
-    tmux("send-keys", "-t", f"={name}:", "printf '  git log --oneline\\n'", "Enter")
-    time.sleep(0.5)
-    r = client.get(f"/api/sessions/{name}/copy", headers=auth)
+    tmux("send-keys", "-t", f"={name}:", "printf 'git log --oneline\\n'", "Enter")
+    # The shell may take a moment to start: wait for the output instead of a
+    # fixed pause. No leading spaces in the output: the tests share the real
+    # tmux server, where the window can be as narrow as the last phone that
+    # attached, and an indented line after a "full" one reads as its wrap.
+    for _ in range(50):
+        r = client.get(f"/api/sessions/{name}/copy", headers=auth)
+        if r.status_code == 200 and "git log --oneline" in r.json()["commands"]:
+            break
+        time.sleep(0.1)
     assert r.status_code == 200
     body = r.json()
     assert "git log --oneline" in body["text"]

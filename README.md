@@ -6,17 +6,45 @@ attach, and start a new coding agent (Claude Code, Codex, opencode, grok,
 Antigravity, or a plain shell) in any project folder without typing a command
 line on a phone keyboard.
 
+**New: a chat view for the AI CLIs.** A session running Claude Code, Grok,
+Cursor, opencode, Antigravity or Codex opens as a conversation, not a
+terminal: formatted replies, tool calls folded away, a box to type in. The
+real terminal stays one tap away.
+
+![Chat view next to the deck, grouped by CLI](docs/screenshots/chat-wide.png)
+
 It is built for one person reaching their own box over a private network such
 as [Tailscale](https://tailscale.com). **It has no login.** Anyone who can
 reach the page gets a shell as the user running it. Read [Security](#security)
 before you expose it anywhere.
 
-| Deck | Attached | New session |
-|---|---|---|
-| ![Deck of session cards](docs/screenshots/deck.png) | ![Attached terminal with key bar](docs/screenshots/attached.png) | ![New-session dialog](docs/screenshots/new-session.png) |
+| Chat view | Deck | Terminal | New session |
+|---|---|---|---|
+| ![Chat view of a Claude Code session](docs/screenshots/chat.png) | ![Deck of session cards](docs/screenshots/deck.png) | ![Attached terminal with key bar](docs/screenshots/attached.png) | ![New-session dialog](docs/screenshots/new-session.png) |
 
 ## What it does
 
+- **Chat view** for Claude Code, Grok, Cursor, opencode, Antigravity and Codex.
+  Your messages, the replies as formatted text (headings, lists, tables,
+  code), and each run of tool calls folded into a line you can open.
+  - Type in the box at the bottom; **Stop** interrupts a running turn.
+  - **Copy** sits under every message and on every code block. **Copy last**
+    takes the newest reply, **Copy all** the whole conversation as text, ready
+    to paste into another agent.
+  - **Terminal** switches to the real terminal, which stays attached
+    underneath, and **Chat** switches back. The deck remembers your choice.
+  - When the agent asks something only the terminal can answer (a permission
+    prompt, a menu), the chat says so and takes you there.
+  - The conversation is read from the agent's own files on the machine and
+    sent nowhere else. None of those formats is documented, so a CLI update
+    can break the view; the terminal keeps working when it does. The Codex
+    reader is built from saved session files and has not been run against a
+    live Codex. Other CLIs and plain shells open as a terminal.
+- **Upload a file to a session.** The paperclip next to the send button
+  saves a file from your phone or computer (a screenshot, a PDF; up to 50 MB)
+  into `.uploads/` in the session's directory and puts its path in the box
+  you type in, so you can tell the agent what to do with it. The folder
+  keeps itself out of git. Nothing is sent until you press send.
 - **The deck is your real tmux sessions**, the same ones `tmux ls` shows. Each
   card shows the running command, the project folder, how long since the last
   output, and the last few meaningful lines of the pane, so a waiting
@@ -43,13 +71,31 @@ before you expose it anywhere.
 - **Wide screens** (900px and up) keep the deck as a side panel next to the
   open session; click a card to switch. The panel button hides it; at home
   it opens the top session with the panel beside it.
+- **The shell button** (next to **CLIs**) opens a plain shell in your home
+  directory.
 - **Search** the deck by session name, command or path.
-- **Select** (next to search) kills several sessions at once: tick cards, or
-  **All** for every card the search shows, then **Kill**.
+- **Filter by CLI**: the chips under the search show only one CLI's sessions
+  (Claude Code, Grok, Shell and so on). Tap the chip again, or **All**, for
+  everything. The choice is remembered.
+- **Select** (next to search) kills several sessions at once: tick cards, a
+  group title for a whole group, **Shells** for every plain shell, or **All**
+  for every card the search shows, then **Kill**.
 - **Settings** (⚙): theme, font size, and whether a session opens in this tab
   or a new browser tab.
 - **Nothing is killed when you leave.** Going back to the deck just detaches;
   tmux keeps the work.
+- **Grouped by CLI.** The deck puts each session under a header for the CLI
+  it runs (Claude Code, Grok, a shell…) and gives each group a colour, shown
+  as a stripe down its cards. Tap a header to fold its group; a search still
+  finds what is inside.
+- **Sessions survive a reboot.** tmux does not, so the deck writes its list to
+  a file every 30 seconds: name, directory, what was running and the last
+  lines on screen. After a reboot (or a crash of the tmux server) those
+  sessions are still on the deck, drawn with a dashed border. Tap one and it
+  starts again in its directory, with the agent back on the conversation it
+  was in. Nothing is restarted until you open it. **Forget session** in the ⋯
+  menu drops one from the list; a session you kill or close yourself is not
+  kept.
 
 ## Requirements
 
@@ -112,7 +158,7 @@ The unit assumes the repo is at `~/couchdeck`; edit its paths if not.
 ## Configuration
 
 All settings are environment variables, read from `.env` by `scripts/run.sh`.
-`.env.example` documents each one. The main ones:
+The main ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -120,6 +166,7 @@ All settings are environment variables, read from `.env` by `scripts/run.sh`.
 | `COUCHDECK_PORT` | `3320` | Listen port. |
 | `PROJECTS_ROOT` | `~/projects` | Folders offered when starting a session. |
 | `COUCHDECK_LAUNCHERS` | `~/.config/couchdeck/launchers.json` | Your launcher list (below). |
+| `COUCHDECK_SESSIONS_STATE` | `~/.local/state/couchdeck-sessions.json` | Where the session list is kept across reboots. |
 | `COUCHDECK_ALLOW_CUSTOM_CMD` | off | Allow a free-text command instead of launchers only. |
 | `COUCHDECK_HOSTS` | none | Extra host names the app answers to (reverse proxy, CNAME). |
 | `COUCHDECK_ORIGINS` | none | Extra origins allowed to open the terminal WebSocket. |
@@ -137,6 +184,7 @@ Antigravity and a plain shell. To replace the list, write
   {"id": "claude", "label": "Claude Code", "template": "claude"},
   {"id": "opencode", "label": "opencode", "template": "opencode", "models": "opencode"},
   {"id": "work", "label": "Agent (work account)", "template": "my-agent-wrapper",
+   "continue": "my-agent-wrapper --continue",
    "note": "Logs in with the work account."},
   {"id": "shell", "label": "Shell only", "template": ""}
 ]
@@ -149,6 +197,15 @@ Antigravity and a plain shell. To replace the list, write
   `~/.config/opencode/opencode.json[c]`; the choice is appended as
   `--model <id>`, shell-quoted.
 - `note` appears under **Your launchers** in the in-app CLI guide.
+- `continue` is the line that brings the agent back after a reboot, on the
+  latest conversation in that directory (`"continue": "my-agent --continue"`).
+  `resume` does the same for one conversation by id, written `{session}`;
+  couchdeck only knows that id for Claude Code. A launcher with neither comes
+  back as a shell in the right directory, with its `template` waiting in the
+  compose bar. The built-in launchers have these already, but a launchers
+  file replaces the whole list, so add them to your own entries.
+- `color` is the launcher's group colour on the deck, as `"#rrggbb"`. Without
+  one, launchers take colours from a built-in list in the order they appear.
 - The file is re-read on every request; a broken file logs a warning and falls
   back to the defaults.
 
@@ -182,6 +239,8 @@ What it does to keep that boundary honest:
 - Serves the page with a per-response CSP nonce, `frame-ancestors 'none'` and
   `nosniff`; treats session names and pane text as untrusted.
 - Validates session names against an allowlist and shell-quotes model ids.
+- Keeps the saved session list, which holds the last lines of each screen, and
+  uploaded files readable by your user only.
 
 **Don't put anything between the internet and couchdeck** (Tailscale Funnel,
 a reverse proxy, a router port forward, a Docker port mapping) unless that
@@ -227,3 +286,11 @@ status codes. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 [MIT](LICENSE). Vendored xterm.js files are MIT-licensed by their authors; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Not affiliated
+
+couchdeck is an independent project. It is not affiliated with, endorsed by or
+sponsored by Anthropic, xAI, Anysphere (Cursor), OpenAI, Google or the opencode
+project. Claude Code, Grok, Cursor, Codex, Antigravity and opencode are named
+only to say which command-line tools couchdeck can start; those names and any
+related marks belong to their owners.

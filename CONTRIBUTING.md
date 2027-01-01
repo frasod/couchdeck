@@ -15,7 +15,7 @@ focused pull requests are all welcome.
 ## Development setup
 
 ```bash
-git clone https://github.com/OWNER/couchdeck.git
+git clone https://github.com/frasod/couchdeck.git
 cd couchdeck
 python3 -m venv venv
 ./venv/bin/pip install -r requirements.txt

@@ -18,6 +18,9 @@ sys.path.insert(0, str(SERVER_DIR))
 PREFIX = "gdtest"
 # Startup status restore must not read or write the real couchdeck state file.
 os.environ["COUCHDECK_STATUS_STATE"] = f"/tmp/couchdeck-test-status-{os.getpid()}.json"
+# Nor the saved-session list: a test must not see, or add to, the real one.
+SESSIONS_STATE = Path(f"/tmp/couchdeck-test-sessions-{os.getpid()}.json")
+os.environ["COUCHDECK_SESSIONS_STATE"] = str(SESSIONS_STATE)
 # Nor the real launcher config, which would replace the defaults under test.
 os.environ["COUCHDECK_LAUNCHERS"] = f"/tmp/couchdeck-test-no-launchers-{os.getpid()}.json"
 # TestClient sends `Host: testserver`; the Host allowlist must know it.
@@ -43,6 +46,12 @@ def load_app(projects_root=None, allow_custom_cmd=False):
 
 
 def tmux(*args):
+    # COUCHDECK_SESSION=1, as the app sets it. Without it a ~/.bashrc prompt
+    # hook that renames a session after its folder takes the first session in
+    # each test directory: the fixture then cannot find it to kill it, and it
+    # is left on the real tmux server (and, now, in the saved-session list).
+    if args and args[0] == "new-session" and "COUCHDECK_SESSION=1" not in args:
+        args = ("new-session", "-e", "COUCHDECK_SESSION=1", *args[1:])
     return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=10)
 
 
@@ -73,6 +82,13 @@ def projects_root(tmp_path_factory):
 def client(projects_root):
     from fastapi.testclient import TestClient
     return TestClient(load_app(projects_root=projects_root))
+
+
+@pytest.fixture(autouse=True)
+def _empty_saved_sessions():
+    """Each test starts with nothing saved."""
+    SESSIONS_STATE.write_text("{}")
+    yield
 
 
 @pytest.fixture

@@ -156,3 +156,20 @@ def test_session_list_reports_pending(client, auth, session_name):
     s = next(x for x in sessions if x["name"] == name)
     assert "pending" in s
     assert s["pending"] is None
+
+
+def test_host_shell_opens_at_home_and_runs_nothing(client, session_name):
+    import socket
+    host = socket.gethostname().split(".")[0]
+    r = client.post("/api/shell")
+    assert r.status_code == 200, r.text
+    name = r.json()["name"]
+    try:
+        assert name.startswith(host[:8]) and "-sh" in name
+        path = tmux("list-panes", "-t", f"={name}", "-F", "#{pane_current_path}").stdout.strip()
+        assert Path(path).resolve() == Path.home().resolve()
+        second = client.post("/api/shell").json()["name"]
+        tmux("kill-session", "-t", f"={second}")
+        assert second != name
+    finally:
+        tmux("kill-session", "-t", f"={name}")
